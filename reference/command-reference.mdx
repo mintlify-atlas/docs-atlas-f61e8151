@@ -1,0 +1,1811 @@
+---
+title: "Command Reference"
+description: "Complete reference for all JuiceFS CLI commands, flags, and options."
+---
+
+Run `juicefs` with no arguments to list all available commands. Add `-h` or `--help` after any command for inline help, for example: `juicefs format -h`.
+
+## Global options
+
+These flags apply to all commands.
+
+| Flag | Description |
+|------|-------------|
+| `-v`, `--verbose`, `--debug` | Enable debug log output. |
+| `-q`, `--quiet` | Show warning and error logs only. |
+| `--trace` | Enable more detailed trace logs (more verbose than `--debug`). |
+| `--log-id value` | Append the given log ID to all log lines. Use `random` for a random UUID. |
+| `--no-agent` | Disable the pprof agent on port 6060. |
+| `--pyroscope value` | Pyroscope profiling server address (e.g. `http://localhost:4040`). |
+| `--no-color` | Disable ANSI color in log output. |
+
+## Auto-completion
+
+Source the completion script from `hack/autocomplete` to enable tab completion for the current shell session.
+
+```bash
+# Bash
+source hack/autocomplete/bash_autocomplete
+
+# Zsh
+source hack/autocomplete/zsh_autocomplete
+```
+
+To enable completion in all new sessions, add the source line to `~/.bashrc` or `~/.zshrc`.
+
+---
+
+## Admin commands
+
+<AccordionGroup>
+
+<Accordion title="juicefs format — create a volume">
+
+Creates a new JuiceFS volume. If a volume already exists at the given metadata URL, the format step is skipped. To update an existing volume's configuration, use [`juicefs config`](#juicefs-config--update-volume-configuration).
+
+**Usage**
+
+```bash
+juicefs format [options] META-URL NAME
+```
+
+**Arguments**
+
+| Argument | Description |
+|----------|-------------|
+| `META-URL` | Metadata engine connection URL (Redis, MySQL, TiKV, SQLite, etc.). |
+| `NAME` | Name of the volume. Used as the object name prefix in data storage. |
+
+**Examples**
+
+```bash
+# Simple local volume backed by SQLite
+juicefs format sqlite3://myjfs.db myjfs
+
+# Volume using Redis metadata and Amazon S3
+juicefs format redis://localhost myjfs \
+  --storage s3 \
+  --bucket https://mybucket.s3.us-east-2.amazonaws.com
+
+# MySQL metadata with password (safer: use META_PASSWORD env var)
+META_PASSWORD=mypassword juicefs format \
+  mysql://jfs:@(127.0.0.1:3306)/juicefs myjfs
+
+# Volume with storage quota
+juicefs format sqlite3://myjfs.db myjfs \
+  --inodes 1000000 --capacity 102400
+
+# Volume with trash disabled
+juicefs format sqlite3://myjfs.db myjfs --trash-days 0
+```
+
+**General flags**
+
+<ParamField path="--force" type="boolean" default="false">
+  Overwrite an existing format. Use with care.
+</ParamField>
+
+<ParamField path="--no-update" type="boolean" default="false">
+  Do not update an existing volume's configuration.
+</ParamField>
+
+**Data storage options**
+
+<ParamField path="--storage" type="string" default="file">
+  Object storage type. Supported values include `s3`, `gs`, `oss`, `cos`, and many others. Defaults to local file storage.
+</ParamField>
+
+<ParamField path="--bucket" type="string" default="/var/jfs">
+  Bucket URL where data blocks are stored. Default is `$HOME/.juicefs/local` for non-root users on Linux/macOS.
+</ParamField>
+
+<ParamField path="--access-key" type="string">
+  Access key for object storage. Can also be set via `ACCESS_KEY` environment variable.
+</ParamField>
+
+<ParamField path="--secret-key" type="string">
+  Secret key for object storage. Can also be set via `SECRET_KEY` environment variable.
+</ParamField>
+
+<ParamField path="--session-token" type="string">
+  Temporary session token for object storage.
+</ParamField>
+
+<ParamField path="--storage-class" type="string">
+  Default storage class for uploaded data blocks.
+</ParamField>
+
+**Data format options**
+
+<ParamField path="--block-size" type="string" default="4M">
+  Size of each data block in KiB. The default 4M matches the internal block size of most object storage services and typically yields the best performance.
+</ParamField>
+
+<ParamField path="--compress" type="string" default="none">
+  Compression algorithm for data blocks. Options: `lz4`, `zstd`, `none`. `lz4` offers better performance; `zstd` offers a higher compression ratio.
+</ParamField>
+
+<ParamField path="--encrypt-rsa-key" type="string">
+  Path to an RSA private key file (PEM format) for at-rest encryption.
+</ParamField>
+
+<ParamField path="--encrypt-algo" type="string" default="aes256gcm-rsa">
+  Encryption algorithm. Options: `aes256gcm-rsa`, `chacha20-rsa`.
+</ParamField>
+
+<ParamField path="--hash-prefix" type="boolean" default="false">
+  Add a hash prefix to object names, distributing data blocks evenly across object storage regions to avoid hotspots. This option cannot be changed after the volume is created.
+</ParamField>
+
+<ParamField path="--shards" type="number" default="0">
+  Distribute data blocks across N buckets by key hash. When greater than 0, `--bucket` must contain `%d` as a placeholder (e.g. `juicefs-%d`). Cannot be changed after creation.
+</ParamField>
+
+**Management options**
+
+<ParamField path="--capacity" type="string">
+  Hard quota on total storage space in GiB. `0` means unlimited.
+</ParamField>
+
+<ParamField path="--inodes" type="number" default="0">
+  Hard quota on the number of inodes. `0` means unlimited.
+</ParamField>
+
+<ParamField path="--trash-days" type="number" default="1">
+  Number of days before deleted files are permanently removed from trash. Set to `0` to disable trash entirely.
+</ParamField>
+
+<ParamField path="--enable-acl" type="boolean" default="false">
+  Enable POSIX ACL support. This option is irreversible once enabled.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs config — update volume configuration">
+
+Change the configuration of an existing volume. Some settings may not take effect immediately on running clients; clients check for configuration changes on each heartbeat interval (controlled by `--heartbeat`).
+
+**Usage**
+
+```bash
+juicefs config [options] META-URL
+```
+
+**Examples**
+
+```bash
+# View current configuration
+juicefs config redis://localhost
+
+# Change storage quota
+juicefs config redis://localhost --inodes 10000000 --capacity 1048576
+
+# Set trash retention period
+juicefs config redis://localhost --trash-days 7
+
+# Restrict client versions
+juicefs config redis://localhost \
+  --min-client-version 1.0.0 \
+  --max-client-version 1.1.0
+```
+
+**General flags**
+
+<ParamField path="--yes" type="boolean" default="false">
+  Answer yes to all prompts automatically (non-interactive mode).
+</ParamField>
+
+<ParamField path="--force" type="boolean" default="false">
+  Skip sanity checks and force the configuration update.
+</ParamField>
+
+**Data storage options**
+
+<ParamField path="--storage" type="string">
+  Change the object storage type.
+</ParamField>
+
+<ParamField path="--bucket" type="string">
+  Change the bucket URL.
+</ParamField>
+
+<ParamField path="--access-key" type="string">
+  Update the access key.
+</ParamField>
+
+<ParamField path="--secret-key" type="string">
+  Update the secret key.
+</ParamField>
+
+<ParamField path="--session-token" type="string">
+  Update the session token.
+</ParamField>
+
+<ParamField path="--storage-class" type="string">
+  Update the default storage class.
+</ParamField>
+
+<ParamField path="--upload-limit" type="string">
+  Upload bandwidth limit in Mbps.
+</ParamField>
+
+<ParamField path="--download-limit" type="string">
+  Download bandwidth limit in Mbps.
+</ParamField>
+
+**Management options**
+
+<ParamField path="--capacity" type="string">
+  New hard quota on total storage space in GiB.
+</ParamField>
+
+<ParamField path="--inodes" type="number">
+  New hard quota on number of inodes.
+</ParamField>
+
+<ParamField path="--trash-days" type="number">
+  Number of days after which deleted files are permanently removed from trash.
+</ParamField>
+
+<ParamField path="--enable-acl" type="boolean">
+  Enable POSIX ACL support. Irreversible. Also upgrades the minimum allowed client version to v1.2.
+</ParamField>
+
+<ParamField path="--encrypt-secret" type="boolean" default="false">
+  Encrypt the secret key if it was previously stored in plain text.
+</ParamField>
+
+<ParamField path="--min-client-version" type="string">
+  Minimum client version allowed to connect.
+</ParamField>
+
+<ParamField path="--max-client-version" type="string">
+  Maximum client version allowed to connect.
+</ParamField>
+
+<ParamField path="--dir-stats" type="boolean" default="false">
+  Enable directory statistics, required for fast `summary` output and directory quotas.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs quota — manage directory quotas">
+
+Set, inspect, list, and delete per-directory quotas. Requires `--dir-stats` to be enabled on the volume (see `juicefs config --dir-stats`).
+
+**Usage**
+
+```bash
+juicefs quota <subcommand> [options] META-URL
+```
+
+**Subcommands:** `set`, `get`, `list`, `delete`, `check`
+
+**Examples**
+
+```bash
+# Set a quota on a directory
+juicefs quota set redis://localhost --path /dir1 --capacity 1 --inodes 100
+
+# Get quota for a directory
+juicefs quota get redis://localhost --path /dir1
+
+# List all directory quotas
+juicefs quota list redis://localhost
+
+# Delete a directory quota
+juicefs quota delete redis://localhost --path /dir1
+
+# Check quota consistency
+juicefs quota check redis://localhost
+```
+
+**Options**
+
+<ParamField path="--path" type="string">
+  Full path of the directory within the volume.
+</ParamField>
+
+<ParamField path="--capacity" type="number" default="0">
+  Hard quota on space usage in GiB. `0` means no limit.
+</ParamField>
+
+<ParamField path="--inodes" type="number" default="0">
+  Hard quota on number of inodes. `0` means no limit.
+</ParamField>
+
+<ParamField path="--repair" type="boolean" default="false">
+  Repair inconsistent quota counters.
+</ParamField>
+
+<ParamField path="--strict" type="boolean" default="false">
+  Calculate total directory usage in strict mode. May be slow for large trees.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs destroy — destroy a volume">
+
+Permanently destroy a volume, deleting all metadata and data from the metadata engine and object storage. This action is irreversible.
+
+**Usage**
+
+```bash
+juicefs destroy [options] META-URL UUID
+```
+
+**Example**
+
+```bash
+juicefs destroy redis://localhost e94d66a8-2339-4abd-b8d8-6812df737892
+```
+
+**Options**
+
+<ParamField path="--yes" type="boolean" default="false">
+  Answer yes to all prompts automatically.
+</ParamField>
+
+<ParamField path="--force" type="boolean" default="false">
+  Skip sanity checks and force the destroy operation.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs gc — garbage collection">
+
+Scan object storage for leaked data blocks (blocks not referenced by any metadata) and optionally delete them. Also removes stale slices produced by file overwrites.
+
+**Usage**
+
+```bash
+juicefs gc [options] META-URL
+```
+
+**Examples**
+
+```bash
+# Dry-run scan (no changes)
+juicefs gc redis://localhost
+
+# Compact all fragmented chunks
+juicefs gc redis://localhost --compact
+
+# Delete leaked objects
+juicefs gc redis://localhost --delete
+```
+
+**Options**
+
+<ParamField path="--compact" type="boolean" default="false">
+  Compact all chunks that have more than one slice.
+</ParamField>
+
+<ParamField path="--delete" type="boolean" default="false">
+  Delete confirmed leaked objects from object storage.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="10">
+  Number of threads to use when deleting leaked objects.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs fsck — consistency check">
+
+Check file system consistency. Can optionally repair detected issues.
+
+**Usage**
+
+```bash
+juicefs fsck [options] META-URL
+```
+
+**Examples**
+
+```bash
+juicefs fsck redis://localhost
+
+# Check and repair a specific path
+juicefs fsck redis://localhost --path /some/dir --repair --recursive
+```
+
+**Options**
+
+<ParamField path="--path" type="string">
+  Absolute path within JuiceFS to check.
+</ParamField>
+
+<ParamField path="--repair" type="boolean" default="false">
+  Repair the specified path if broken.
+</ParamField>
+
+<ParamField path="--recursive" type="boolean" default="false">
+  Recursively check or repair all entries under the path.
+</ParamField>
+
+<ParamField path="--sync-dir-stat" type="boolean" default="false">
+  Sync statistics for all directories, even if they appear healthy. May be slow for large trees.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs restore — restore from trash">
+
+Rebuild the directory tree for files in trash and move them back to their original locations.
+
+**Usage**
+
+```bash
+juicefs restore [options] META-URL HOUR ...
+```
+
+**Example**
+
+```bash
+juicefs restore redis://localhost/1 2023-05-10-01
+```
+
+**Options**
+
+<ParamField path="--put-back" type="boolean" default="false">
+  Move recovered files back to their original directory.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="10">
+  Number of concurrent threads.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs dump — export metadata">
+
+Dump all volume metadata to a JSON file. Useful for backup and migration.
+
+**Usage**
+
+```bash
+juicefs dump [options] META-URL [FILE]
+```
+
+**Examples**
+
+```bash
+# Export to a file
+juicefs dump redis://localhost meta-dump.json
+
+# Export compressed
+juicefs dump redis://localhost meta-dump.json.gz
+
+# Export only a subdirectory
+juicefs dump redis://localhost sub-meta.json --subdir /dir/in/jfs
+```
+
+**Options**
+
+<ParamField path="FILE" type="string">
+  Output file path. Omit to write to standard output. Files ending in `.gz` are automatically compressed.
+</ParamField>
+
+<ParamField path="--subdir" type="string">
+  Export metadata only for the specified subdirectory path.
+</ParamField>
+
+<ParamField path="--keep-secret-key" type="boolean" default="false">
+  Include object storage credentials in the export (plain text — handle with care).
+</ParamField>
+
+<ParamField path="--threads" type="number" default="10">
+  Number of threads for exporting metadata.
+</ParamField>
+
+<ParamField path="--fast" type="boolean" default="false">
+  Use more memory to speed up the dump.
+</ParamField>
+
+<ParamField path="--skip-trash" type="boolean" default="false">
+  Exclude files and directories in trash from the export.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs load — import metadata">
+
+Load metadata from a previously exported JSON file. Used for recovery and migration.
+
+**Usage**
+
+```bash
+juicefs load [options] META-URL [FILE]
+```
+
+**Example**
+
+```bash
+juicefs load redis://127.0.0.1:6379/1 meta-dump.json
+```
+
+**Options**
+
+<ParamField path="FILE" type="string">
+  Input file path. Omit to read from standard input. Files ending in `.gz` are automatically decompressed.
+</ParamField>
+
+<ParamField path="--encrypt-rsa-key" type="string">
+  Path to the RSA private key used when the dump was encrypted.
+</ParamField>
+
+<ParamField path="--encrypt-alg" type="string" default="aes256gcm-rsa">
+  Encryption algorithm matching the one used at dump time.
+</ParamField>
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Inspector commands
+
+<AccordionGroup>
+
+<Accordion title="juicefs status — show volume status">
+
+Display status information for a volume, including active sessions.
+
+**Usage**
+
+```bash
+juicefs status [options] META-URL
+```
+
+**Example**
+
+```bash
+juicefs status redis://localhost
+```
+
+**Options**
+
+<ParamField path="--session" type="number" default="0">
+  Show detailed information (sustained inodes, locks) for a specific session ID (SID).
+</ParamField>
+
+<ParamField path="--more" type="boolean" default="false">
+  Show additional statistics. May take longer to compute.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs stats — real-time performance statistics">
+
+Display a live dashboard of performance metrics for a mounted volume. Refreshes every second by default.
+
+**Usage**
+
+```bash
+juicefs stats [options] MOUNTPOINT
+```
+
+**Examples**
+
+```bash
+juicefs stats /mnt/jfs
+
+# Show more metric categories
+juicefs stats /mnt/jfs -l 1
+```
+
+**Options**
+
+<ParamField path="--schema" type="string" default="ufmco">
+  Controls which metric sections are shown. Each character enables a section: `u` (usage), `f` (FUSE), `m` (metadata), `c` (block cache), `o` (object storage), `g` (Go runtime).
+</ParamField>
+
+<ParamField path="--interval" type="number" default="1">
+  Refresh interval in seconds.
+</ParamField>
+
+<ParamField path="--verbosity" type="number" default="0">
+  Verbosity level. `0` or `1` is sufficient for most use cases.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs profile — access log analysis">
+
+Analyze the JuiceFS access log to produce a real-time or historical breakdown of operation latency and throughput.
+
+**Usage**
+
+```bash
+juicefs profile [options] MOUNTPOINT/LOGFILE
+```
+
+**Examples**
+
+```bash
+# Monitor a live mount point
+juicefs profile /mnt/jfs
+
+# Replay a previously captured access log
+cat /mnt/jfs/.accesslog > /tmp/jfs.alog
+juicefs profile /tmp/jfs.alog
+
+# Get immediate totals from a log file
+juicefs profile /tmp/jfs.alog --interval 0
+```
+
+**Options**
+
+<ParamField path="--uid" type="string">
+  Filter to specified UIDs only (comma-separated).
+</ParamField>
+
+<ParamField path="--gid" type="string">
+  Filter to specified GIDs only (comma-separated).
+</ParamField>
+
+<ParamField path="--pid" type="string">
+  Filter to specified PIDs only (comma-separated).
+</ParamField>
+
+<ParamField path="--interval" type="number" default="2">
+  Flush interval in seconds. Set to `0` when replaying a log file to get totals immediately.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs info — file and inode information">
+
+Show internal JuiceFS metadata for a file path or inode number.
+
+**Usage**
+
+```bash
+juicefs info [options] PATH|INODE
+```
+
+**Examples**
+
+```bash
+# Inspect a path
+juicefs info /mnt/jfs/foo
+
+# Inspect by inode (must be run from inside the mount point)
+cd /mnt/jfs
+juicefs info -i 100
+```
+
+**Options**
+
+<ParamField path="--inode" type="boolean" default="false">
+  Treat the argument as an inode number rather than a path.
+</ParamField>
+
+<ParamField path="--recursive" type="boolean" default="false">
+  Recursively summarize a directory. May be slow for large trees.
+</ParamField>
+
+<ParamField path="--strict" type="boolean" default="false">
+  Calculate an accurate summary (reads all metadata). May be slow for large trees.
+</ParamField>
+
+<ParamField path="--raw" type="boolean" default="false">
+  Show raw internal metadata.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs debug — diagnostic information">
+
+Collect and display system, environment, and runtime information to help diagnose errors.
+
+**Usage**
+
+```bash
+juicefs debug [options] MOUNTPOINT
+```
+
+**Examples**
+
+```bash
+juicefs debug /mnt/jfs
+
+# Write output to /var/log
+juicefs debug --out-dir=/var/log /mnt/jfs
+
+# Collect only the last 1000 log entries
+juicefs debug --out-dir=/var/log --limit=1000 /mnt/jfs
+```
+
+**Options**
+
+<ParamField path="--out-dir" type="string" default="./debug/">
+  Output directory for collected diagnostic files. Created automatically if it does not exist.
+</ParamField>
+
+<ParamField path="--limit" type="number">
+  Maximum number of log entries to collect (newest to oldest). Omit to collect all entries.
+</ParamField>
+
+<ParamField path="--stats-sec" type="number" default="5">
+  Number of seconds to sample the `.stats` file.
+</ParamField>
+
+<ParamField path="--trace-sec" type="number" default="5">
+  Number of seconds to sample trace metrics.
+</ParamField>
+
+<ParamField path="--profile-sec" type="number" default="30">
+  Number of seconds to sample profiling metrics.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs summary — directory tree summary">
+
+Display a tree summary of a directory, showing size and entry counts per subdirectory.
+
+**Usage**
+
+```bash
+juicefs summary [options] PATH
+```
+
+**Examples**
+
+```bash
+juicefs summary /mnt/jfs/foo
+
+# Show up to 5 levels of depth
+juicefs summary --depth 5 /mnt/jfs/foo
+
+# Show the top 20 largest entries
+juicefs summary --entries 20 /mnt/jfs/foo
+
+# Accurate (strict) mode
+juicefs summary --strict /mnt/jfs/foo
+```
+
+**Options**
+
+<ParamField path="--depth" type="number" default="2">
+  Maximum depth of the tree to display. `0` shows only the root directory.
+</ParamField>
+
+<ParamField path="--entries" type="number" default="10">
+  Number of top entries to show per level, sorted by size.
+</ParamField>
+
+<ParamField path="--strict" type="boolean" default="false">
+  Use strict mode for accurate size calculation.
+</ParamField>
+
+<ParamField path="--csv" type="boolean" default="false">
+  Print the summary in CSV format.
+</ParamField>
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Service commands
+
+<AccordionGroup>
+
+<Accordion title="juicefs mount — mount a volume">
+
+Mount a formatted JuiceFS volume at a local mount point. The volume must be formatted first with `juicefs format`.
+
+<Note>
+JuiceFS can be mounted by root or by a normal user. Cache directory and log paths differ depending on the user running the command.
+</Note>
+
+**Usage**
+
+```bash
+juicefs mount [options] META-URL MOUNTPOINT
+```
+
+**Examples**
+
+```bash
+# Mount in the foreground
+juicefs mount redis://localhost /mnt/jfs
+
+# Mount in the background
+juicefs mount redis://localhost /mnt/jfs -d
+
+# Mount using a password from an environment variable
+META_PASSWORD=mypassword juicefs mount redis://localhost /mnt/jfs -d
+
+# Mount a subdirectory as the root
+juicefs mount redis://localhost /mnt/jfs --subdir /dir/in/jfs
+
+# Mount in read-only mode
+juicefs mount redis://localhost /mnt/jfs -d --read-only
+
+# Enable writeback mode for improved small-write performance
+juicefs mount redis://localhost /mnt/jfs -d --writeback
+```
+
+**General flags**
+
+<ParamField path="-d, --background" type="boolean" default="false">
+  Run the mount process in the background as a daemon.
+</ParamField>
+
+<ParamField path="--no-syslog" type="boolean" default="false">
+  Disable syslog output when running in background mode.
+</ParamField>
+
+<ParamField path="--log" type="string">
+  Log file path when running in background mode. Defaults to `$HOME/.juicefs/juicefs.log` or `/var/log/juicefs.log`.
+</ParamField>
+
+<ParamField path="--force" type="boolean" default="false">
+  Force mount even if the mount point is already in use by the same file system.
+</ParamField>
+
+<ParamField path="--update-fstab" type="boolean" default="false">
+  Add or update the entry in `/etc/fstab`. Creates a symlink at `/sbin/mount.juicefs` pointing to the JuiceFS binary if it does not already exist.
+</ParamField>
+
+<ParamField path="--disable-transparent-hugepage" type="boolean" default="false">
+  Disable kernel Transparent Huge Pages (THP). Recommended in environments with memory pressure where THP can cause processes to stall.
+</ParamField>
+
+**FUSE options**
+
+<ParamField path="--enable-xattr" type="boolean" default="false">
+  Enable extended attribute (xattr) support.
+</ParamField>
+
+<ParamField path="--enable-cap" type="boolean" default="false">
+  Enable `security.capability` xattr.
+</ParamField>
+
+<ParamField path="--enable-selinux" type="boolean" default="false">
+  Enable `security.selinux` xattr.
+</ParamField>
+
+<ParamField path="--enable-ioctl" type="boolean" default="false">
+  Enable ioctl support (supports `GETFLAGS`/`SETFLAGS` only).
+</ParamField>
+
+<ParamField path="--root-squash" type="string">
+  Map the local root user (UID 0) to a different user specified as `UID:GID`.
+</ParamField>
+
+<ParamField path="--all-squash" type="string">
+  Map all users to a single user specified as `UID:GID`.
+</ParamField>
+
+<ParamField path="--umask" type="string">
+  Umask for new files and directories, in octal notation.
+</ParamField>
+
+<ParamField path="--prefix-internal" type="boolean" default="false">
+  Add a `.jfs` prefix to all JuiceFS-internal files.
+</ParamField>
+
+<ParamField path="--max-fuse-io" type="string" default="128K">
+  Maximum size for a single FUSE request.
+</ParamField>
+
+<ParamField path="-o" type="string">
+  Additional FUSE mount options, comma-separated. See [FUSE mount options](/reference/fuse-mount-options) for the full list.
+</ParamField>
+
+**Metadata options**
+
+<ParamField path="--subdir" type="string">
+  Mount a subdirectory of the volume as the file system root.
+</ParamField>
+
+<ParamField path="--backup-meta" type="string" default="3600">
+  Interval in seconds to automatically back up metadata to object storage. Set to `0` to disable.
+</ParamField>
+
+<ParamField path="--backup-skip-trash" type="boolean" default="false">
+  Skip trash files and directories when backing up metadata.
+</ParamField>
+
+<ParamField path="--heartbeat" type="string" default="12s">
+  Heartbeat interval. It is recommended that all clients in the same cluster use the same value.
+</ParamField>
+
+<ParamField path="--read-only" type="boolean" default="false">
+  Allow only read operations. Implies `--no-bgjob`.
+</ParamField>
+
+<ParamField path="--no-bgjob" type="boolean" default="false">
+  Disable background maintenance jobs (trash cleanup, metadata backup, stale session cleanup).
+</ParamField>
+
+<ParamField path="--atime-mode" type="string" default="noatime">
+  Access time update behavior. Options: `noatime` (default), `relatime`, `strictatime`.
+</ParamField>
+
+<ParamField path="--skip-dir-nlink" type="number" default="20">
+  Retries after which the directory nlink update is skipped (TKV engines only). `0` means never skip.
+</ParamField>
+
+<ParamField path="--skip-dir-mtime" type="string" default="100ms">
+  Skip updating directory mtime if the change is smaller than this duration.
+</ParamField>
+
+<ParamField path="--sort-dir" type="boolean" default="false">
+  Sort directory entries by name.
+</ParamField>
+
+<ParamField path="--fast-statfs" type="boolean" default="false">
+  Use local counters for `statfs` to reduce metadata queries. Accuracy may decrease.
+</ParamField>
+
+**Metadata cache options**
+
+<ParamField path="--attr-cache" type="string" default="1s">
+  Kernel attribute cache timeout.
+</ParamField>
+
+<ParamField path="--entry-cache" type="string" default="1s">
+  Kernel file entry cache timeout.
+</ParamField>
+
+<ParamField path="--dir-entry-cache" type="string" default="1s">
+  Kernel directory entry cache timeout.
+</ParamField>
+
+<ParamField path="--open-cache" type="string" default="0s">
+  Reuse open file handles without checking for updates. `0` disables this feature.
+</ParamField>
+
+<ParamField path="--open-cache-limit" type="number" default="10000">
+  Maximum number of open file handles to cache (soft limit). `0` means unlimited.
+</ParamField>
+
+<ParamField path="--readdir-cache" type="boolean" default="false">
+  Enable kernel caching of directory entries. Requires Linux kernel 4.20 or later.
+</ParamField>
+
+<ParamField path="--negative-entry-cache" type="string" default="0s">
+  Cache timeout for negative lookups (ENOENT responses). `0` disables this feature.
+</ParamField>
+
+**Data storage options**
+
+<ParamField path="--storage" type="string">
+  Override the object storage type for this client.
+</ParamField>
+
+<ParamField path="--bucket" type="string">
+  Override the bucket endpoint for this client.
+</ParamField>
+
+<ParamField path="--storage-class" type="string">
+  Storage class for data written by this client.
+</ParamField>
+
+<ParamField path="--get-timeout" type="string" default="60s">
+  Timeout for downloading an object.
+</ParamField>
+
+<ParamField path="--put-timeout" type="string" default="60s">
+  Timeout for uploading an object.
+</ParamField>
+
+<ParamField path="--io-retries" type="number" default="10">
+  Number of retries on network failure. Exceeding this returns `EIO`.
+</ParamField>
+
+<ParamField path="--max-uploads" type="number" default="20">
+  Maximum concurrent object uploads.
+</ParamField>
+
+<ParamField path="--max-downloads" type="number" default="200">
+  Maximum concurrent object downloads.
+</ParamField>
+
+<ParamField path="--max-stage-write" type="number" default="1000">
+  Maximum concurrent writes to the cache disk in writeback mode. Additional writes are uploaded directly to object storage.
+</ParamField>
+
+<ParamField path="--max-deletes" type="number" default="10">
+  Number of threads for deleting objects.
+</ParamField>
+
+<ParamField path="--upload-limit" type="string">
+  Bandwidth limit for uploads in Mbps.
+</ParamField>
+
+<ParamField path="--download-limit" type="string">
+  Bandwidth limit for downloads in Mbps.
+</ParamField>
+
+<ParamField path="--check-storage" type="boolean" default="false">
+  Test object storage connectivity before mounting to surface access issues early.
+</ParamField>
+
+**Data cache options**
+
+<ParamField path="--buffer-size" type="string" default="300M">
+  Total read/write buffer size in MiB.
+</ParamField>
+
+<ParamField path="--prefetch" type="number" default="1">
+  Number of blocks to prefetch in parallel on sequential reads.
+</ParamField>
+
+<ParamField path="--writeback" type="boolean" default="false">
+  Upload blocks to object storage in the background, improving write latency at the cost of reduced durability until the upload completes.
+</ParamField>
+
+<ParamField path="--upload-delay" type="string" default="0s">
+  Delay before uploading blocks in writeback mode. Supports `s`, `m`, and `h` suffixes.
+</ParamField>
+
+<ParamField path="--upload-hours" type="string">
+  Restrict background uploads to a specific time window. Format: `start_hour,end_hour` (e.g. `0,6` for midnight to 6 AM).
+</ParamField>
+
+<ParamField path="--cache-dir" type="string">
+  Local cache directory. Use `:` (Linux/macOS) or `;` (Windows) to separate multiple paths. Defaults to `$HOME/.juicefs/cache` or `/var/jfsCache`.
+</ParamField>
+
+<ParamField path="--cache-mode" type="string" default="0600">
+  File permission bits for cached blocks.
+</ParamField>
+
+<ParamField path="--cache-size" type="string" default="100G">
+  Maximum size of the local read cache in MiB.
+</ParamField>
+
+<ParamField path="--cache-items" type="number" default="0">
+  Maximum number of cached items. `0` is automatically calculated based on `--free-space-ratio`.
+</ParamField>
+
+<ParamField path="--free-space-ratio" type="number" default="0.1">
+  Minimum free space ratio on the cache disk. Also controls writeback cache size when `--writeback` is enabled.
+</ParamField>
+
+<ParamField path="--cache-partial-only" type="boolean" default="false">
+  Cache only the portions read by random or small reads.
+</ParamField>
+
+<ParamField path="--cache-large-write" type="boolean" default="false">
+  Cache full blocks after they have been uploaded to object storage.
+</ParamField>
+
+<ParamField path="--verify-cache-checksum" type="string" default="extend">
+  Checksum strategy for local cache. Options: `none`, `full`, `shrink`, `extend`.
+</ParamField>
+
+<ParamField path="--cache-eviction" type="string" default="2-random">
+  Cache eviction policy. Options: `none`, `2-random`, `lru`.
+</ParamField>
+
+<ParamField path="--cache-scan-interval" type="string" default="1h">
+  Interval to scan the cache directory and rebuild the in-memory index.
+</ParamField>
+
+<ParamField path="--cache-expire" type="string" default="0s">
+  Automatically evict cached blocks not accessed within this duration. `0` means never evict.
+</ParamField>
+
+<ParamField path="--max-readahead" type="string">
+  Maximum read-ahead buffer size per read session in MiB.
+</ParamField>
+
+**Metrics options**
+
+<ParamField path="--metrics" type="string" default="127.0.0.1:9567">
+  Address to expose Prometheus metrics.
+</ParamField>
+
+<ParamField path="--custom-labels" type="string">
+  Custom Prometheus labels in `key1:value1;key2:value2` format.
+</ParamField>
+
+<ParamField path="--consul" type="string" default="127.0.0.1:8500">
+  Consul address for service registration.
+</ParamField>
+
+<ParamField path="--no-usage-report" type="boolean" default="false">
+  Do not send anonymous usage reports.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs umount — unmount a volume">
+
+Unmount a JuiceFS mount point.
+
+**Usage**
+
+```bash
+juicefs umount [options] MOUNTPOINT
+```
+
+**Example**
+
+```bash
+juicefs umount /mnt/jfs
+```
+
+**Options**
+
+<ParamField path="-f, --force" type="boolean" default="false">
+  Force unmount a busy mount point.
+</ParamField>
+
+<ParamField path="--flush" type="boolean" default="false">
+  Wait for all staged (writeback) chunks to be flushed to object storage before unmounting.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs gateway — S3-compatible gateway">
+
+Start a MinIO-based S3-compatible API gateway that exposes a JuiceFS volume as an S3 bucket.
+
+<Note>
+Before starting the gateway, set `MINIO_ROOT_USER` (minimum 3 characters) and `MINIO_ROOT_PASSWORD` (minimum 8 characters) environment variables.
+</Note>
+
+**Usage**
+
+```bash
+juicefs gateway [options] META-URL ADDRESS
+```
+
+**Example**
+
+```bash
+export MINIO_ROOT_USER=admin
+export MINIO_ROOT_PASSWORD=12345678
+juicefs gateway redis://localhost localhost:9000
+```
+
+**Options**
+
+<ParamField path="ADDRESS" type="string">
+  Address and port to listen on, for example: `localhost:9000`.
+</ParamField>
+
+<ParamField path="--log" type="string">
+  Path for the gateway log file.
+</ParamField>
+
+<ParamField path="--access-log" type="string">
+  Path for the JuiceFS access log.
+</ParamField>
+
+<ParamField path="-d, --background" type="boolean" default="false">
+  Run in background mode.
+</ParamField>
+
+<ParamField path="--no-banner" type="boolean" default="false">
+  Suppress MinIO startup banner output.
+</ParamField>
+
+<ParamField path="--multi-buckets" type="boolean" default="false">
+  Expose each top-level directory of the volume as a separate S3 bucket.
+</ParamField>
+
+<ParamField path="--bucket-name" type="string">
+  Use a custom bucket name instead of the volume name. Ignored when `--multi-buckets` is enabled.
+</ParamField>
+
+<ParamField path="--keep-etag" type="boolean" default="false">
+  Preserve the ETag of uploaded objects.
+</ParamField>
+
+<ParamField path="--umask" type="string" default="022">
+  Umask for new files and directories, in octal notation.
+</ParamField>
+
+<ParamField path="--object-tag" type="boolean" default="false">
+  Enable the S3 object tagging API.
+</ParamField>
+
+<ParamField path="--object-meta" type="boolean" default="false">
+  Enable the S3 object metadata API.
+</ParamField>
+
+<ParamField path="--head-dir" type="boolean" default="false">
+  Allow HEAD requests on directory objects.
+</ParamField>
+
+<ParamField path="--hide-dir-object" type="boolean" default="false">
+  Hide directories created by the S3 PUT Object API.
+</ParamField>
+
+<ParamField path="--domain" type="string">
+  Domain for virtual-host-style requests (e.g. `s3.example.com`).
+</ParamField>
+
+<ParamField path="--refresh-iam-interval" type="string" default="5m">
+  Interval to reload IAM configuration from the gateway config.
+</ParamField>
+
+The gateway also accepts all metadata, data storage, data cache, and metrics options shared with `juicefs mount`. See those sections in the `juicefs mount` entry above.
+
+</Accordion>
+
+<Accordion title="juicefs webdav — WebDAV server">
+
+Start a WebDAV server that exposes a JuiceFS volume over the WebDAV protocol.
+
+**Usage**
+
+```bash
+juicefs webdav [options] META-URL ADDRESS
+```
+
+**Example**
+
+```bash
+juicefs webdav redis://localhost localhost:9007
+```
+
+**Options**
+
+<ParamField path="ADDRESS" type="string">
+  Address and port to listen on, for example: `localhost:9007`.
+</ParamField>
+
+<ParamField path="--cert-file" type="string">
+  TLS certificate file for HTTPS.
+</ParamField>
+
+<ParamField path="--key-file" type="string">
+  TLS private key file for HTTPS.
+</ParamField>
+
+<ParamField path="--gzip" type="boolean" default="false">
+  Compress served files using gzip.
+</ParamField>
+
+<ParamField path="--disallowList" type="boolean" default="false">
+  Disallow directory listing.
+</ParamField>
+
+<ParamField path="--enable-proppatch" type="boolean" default="false">
+  Enable WebDAV PROPPATCH method support.
+</ParamField>
+
+<ParamField path="--log" type="string">
+  Path for the WebDAV log file.
+</ParamField>
+
+<ParamField path="--access-log" type="string">
+  Path for the JuiceFS access log.
+</ParamField>
+
+<ParamField path="-d, --background" type="boolean" default="false">
+  Run in background mode.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="50">
+  Number of threads for delete jobs (maximum 255).
+</ParamField>
+
+The WebDAV server also accepts all metadata, data storage, data cache, and metrics options shared with `juicefs mount`.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Tool commands
+
+<AccordionGroup>
+
+<Accordion title="juicefs bench — run benchmarks">
+
+Run read/write/stat benchmarks on a JuiceFS mount point. Tests both large and small file I/O.
+
+**Usage**
+
+```bash
+juicefs bench [options] PATH
+```
+
+**Examples**
+
+```bash
+# Run with 4 concurrent threads
+juicefs bench /mnt/jfs -p 4
+
+# Benchmark small files only
+juicefs bench /mnt/jfs --big-file-size 0
+```
+
+**Options**
+
+<ParamField path="--block-size" type="number" default="1">
+  Block size in MiB for I/O operations.
+</ParamField>
+
+<ParamField path="--big-file-size" type="number" default="1024">
+  Size of the large test file in MiB. Set to `0` to skip large file tests.
+</ParamField>
+
+<ParamField path="--small-file-size" type="number" default="128">
+  Size of each small test file in KiB.
+</ParamField>
+
+<ParamField path="--small-file-count" type="number" default="100">
+  Number of small test files.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="1">
+  Number of concurrent threads.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs objbench — object storage benchmarks">
+
+Run benchmarks directly on an object storage bucket to validate its performance and correctness before using it with JuiceFS.
+
+**Usage**
+
+```bash
+juicefs objbench [options] BUCKET
+```
+
+**Example**
+
+```bash
+ACCESS_KEY=myAccessKey SECRET_KEY=mySecretKey \
+  juicefs objbench --storage s3 \
+  https://mybucket.s3.us-east-2.amazonaws.com -p 6
+```
+
+**Options**
+
+<ParamField path="--storage" type="string" default="file">
+  Object storage type (e.g. `s3`, `gs`, `oss`, `cos`).
+</ParamField>
+
+<ParamField path="--access-key" type="string">
+  Access key. Can also be set via the `ACCESS_KEY` environment variable.
+</ParamField>
+
+<ParamField path="--secret-key" type="string">
+  Secret key. Can also be set via the `SECRET_KEY` environment variable.
+</ParamField>
+
+<ParamField path="--session-token" type="string">
+  Temporary session token for the object storage service.
+</ParamField>
+
+<ParamField path="--block-size" type="number" default="4096">
+  Size of each I/O block in KiB.
+</ParamField>
+
+<ParamField path="--big-object-size" type="number" default="1024">
+  Size of each large object in MiB.
+</ParamField>
+
+<ParamField path="--small-object-size" type="number" default="128">
+  Size of each small object in KiB.
+</ParamField>
+
+<ParamField path="--small-objects" type="number" default="100">
+  Number of small objects to test.
+</ParamField>
+
+<ParamField path="--skip-functional-tests" type="boolean" default="false">
+  Skip functional correctness tests and run performance tests only.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="4">
+  Number of concurrent threads.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs warmup — warm up local cache">
+
+Pre-populate the local cache by downloading data blocks in advance, improving first-read performance for known access patterns.
+
+**Usage**
+
+```bash
+juicefs warmup [options] [PATH ...]
+```
+
+**Examples**
+
+```bash
+# Warm up all files under a directory
+juicefs warmup /mnt/jfs/datadir
+
+# Warm up a specific list of files
+echo '/jfs/f1
+/jfs/f2
+/jfs/f3' > /tmp/filelist.txt
+juicefs warmup -f /tmp/filelist.txt
+```
+
+<Tip>
+When warming up many files spread across multiple directories, using `--file` with a list is significantly faster than running `juicefs warmup` once per file.
+</Tip>
+
+**Options**
+
+<ParamField path="--file" type="string">
+  Path to a file containing paths to warm up, one per line.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="50">
+  Number of concurrent download workers. Reduce this in low-bandwidth environments to avoid timeouts.
+</ParamField>
+
+<ParamField path="--background" type="boolean" default="false">
+  Run in background mode.
+</ParamField>
+
+<ParamField path="--evict" type="boolean" default="false">
+  Evict cached blocks instead of warming them.
+</ParamField>
+
+<ParamField path="--check" type="boolean" default="false">
+  Check whether data blocks are cached without downloading anything.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs sync — synchronize between storages">
+
+Sync objects between two storage locations. Supports object storage services, local file systems, and JuiceFS volumes. Uses multiple threads for concurrent transfers.
+
+**Usage**
+
+```bash
+juicefs sync [options] SRC DST
+```
+
+Both `SRC` and `DST` follow the format:
+
+```
+[NAME://][ACCESS_KEY:SECRET_KEY[:TOKEN]@]BUCKET[.ENDPOINT][/PREFIX]
+```
+
+**Examples**
+
+```bash
+# Sync from OSS to S3
+juicefs sync oss://mybucket.oss-cn-shanghai.aliyuncs.com \
+  s3://mybucket.s3.us-east-2.amazonaws.com
+
+# Sync from S3 into JuiceFS
+juicefs sync s3://mybucket.s3.us-east-2.amazonaws.com/ jfs://META-URL/
+
+# Sync with exclusion patterns
+juicefs sync --exclude='a?/b*' s3://mybucket/ /mnt/jfs/
+
+# Sync with include + exclude (include takes precedence)
+juicefs sync --include='a1/b1' --exclude='a[1-9]/b*' s3://mybucket/ /mnt/jfs/
+```
+
+**Selection options**
+
+<ParamField path="--start" type="string">
+  First object key to sync.
+</ParamField>
+
+<ParamField path="--end" type="string">
+  Last object key to sync.
+</ParamField>
+
+<ParamField path="--exclude" type="string">
+  Exclude objects whose key matches this glob pattern. Can be specified multiple times.
+</ParamField>
+
+<ParamField path="--include" type="string">
+  Include objects whose key matches this pattern (must be used together with `--exclude`). Can be specified multiple times.
+</ParamField>
+
+<ParamField path="--match-full-path" type="boolean" default="false">
+  Match filters against the full object path instead of just the filename component.
+</ParamField>
+
+<ParamField path="--max-size" type="string">
+  Skip files larger than this size.
+</ParamField>
+
+<ParamField path="--min-size" type="string">
+  Skip files smaller than this size.
+</ParamField>
+
+<ParamField path="--max-age" type="string">
+  Skip files modified more than this duration ago.
+</ParamField>
+
+<ParamField path="--min-age" type="string">
+  Skip files modified less than this duration ago.
+</ParamField>
+
+<ParamField path="--start-time" type="string">
+  Skip files modified before this time (format: `2006-01-02 15:04:05`).
+</ParamField>
+
+<ParamField path="--end-time" type="string">
+  Skip files modified after this time (format: `2006-01-02 15:04:05`).
+</ParamField>
+
+<ParamField path="--limit" type="number" default="-1">
+  Maximum number of objects to process. `-1` means unlimited.
+</ParamField>
+
+<ParamField path="--update" type="boolean" default="false">
+  Skip files if the destination copy is newer than the source.
+</ParamField>
+
+<ParamField path="--force-update" type="boolean" default="false">
+  Always overwrite existing destination files.
+</ParamField>
+
+<ParamField path="--existing" type="boolean" default="false">
+  Skip creating new files at the destination (only update existing ones).
+</ParamField>
+
+<ParamField path="--ignore-existing" type="boolean" default="false">
+  Skip files that already exist at the destination.
+</ParamField>
+
+<ParamField path="--files-from" type="string">
+  Path to a file listing specific objects to sync, one per line.
+</ParamField>
+
+**Action options**
+
+<ParamField path="--dirs" type="boolean" default="false">
+  Also sync empty directories.
+</ParamField>
+
+<ParamField path="--perms" type="boolean" default="false">
+  Preserve file permissions.
+</ParamField>
+
+<ParamField path="--links" type="boolean" default="false">
+  Copy symbolic links as symbolic links rather than following them.
+</ParamField>
+
+<ParamField path="--inplace" type="boolean" default="false">
+  Write directly to the destination file instead of using a temporary file and atomic rename. Only meaningful when `--update` is enabled and the destination supports in-place writes (e.g. JuiceFS, HDFS, NFS).
+</ParamField>
+
+<ParamField path="--delete-src" type="boolean" default="false">
+  Delete files at the source that already exist at the destination. Deletions happen on the next run after a successful copy, not immediately.
+</ParamField>
+
+<ParamField path="--delete-dst" type="boolean" default="false">
+  Delete extraneous files from the destination that don't exist in the source.
+</ParamField>
+
+<ParamField path="--check-all" type="boolean" default="false">
+  Verify the integrity of all source and destination files by comparing byte streams.
+</ParamField>
+
+<ParamField path="--check-new" type="boolean" default="false">
+  Verify the integrity of newly copied files.
+</ParamField>
+
+<ParamField path="--check-change" type="boolean" default="false">
+  Check whether source files changed during synchronization.
+</ParamField>
+
+<ParamField path="--max-failure" type="number" default="-1">
+  Maximum number of allowed file failures. `-1` means unlimited.
+</ParamField>
+
+<ParamField path="--dry" type="boolean" default="false">
+  Preview what would be synced without copying any files.
+</ParamField>
+
+<ParamField path="--enable-checkpoint" type="boolean" default="false">
+  Enable checkpoint support for resumable sync operations.
+</ParamField>
+
+<ParamField path="--checkpoint-interval" type="string" default="10s">
+  Interval between checkpoint saves.
+</ParamField>
+
+**Storage options**
+
+<ParamField path="--threads" type="number" default="10">
+  Number of concurrent transfer threads.
+</ParamField>
+
+<ParamField path="--list-threads" type="number" default="1">
+  Number of threads for listing objects.
+</ParamField>
+
+<ParamField path="--list-depth" type="number" default="1">
+  Depth of concurrent directory listing.
+</ParamField>
+
+<ParamField path="--no-https" type="boolean" default="false">
+  Use plain HTTP instead of HTTPS.
+</ParamField>
+
+<ParamField path="--storage-class" type="string">
+  Storage class for objects written to the destination.
+</ParamField>
+
+<ParamField path="--bwlimit" type="string">
+  Bandwidth limit in Mbps. `0` means unlimited.
+</ParamField>
+
+**Cluster options**
+
+<ParamField path="--worker" type="string">
+  Comma-separated list of worker node addresses for distributed sync mode.
+</ParamField>
+
+<ParamField path="--manager-addr" type="string">
+  IP address for the manager node to communicate with workers.
+</ParamField>
+
+**Metrics options**
+
+<ParamField path="--metrics" type="string" default="127.0.0.1:9567">
+  Address to export Prometheus metrics.
+</ParamField>
+
+<ParamField path="--consul" type="string" default="127.0.0.1:8500">
+  Consul address for service registration.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs clone — clone files or directories">
+
+Clone files or directories within a single JuiceFS mount point. Only metadata is copied — data blocks are shared with the original — making the operation nearly instantaneous regardless of data size.
+
+**Usage**
+
+```bash
+juicefs clone [options] SRC DST
+```
+
+**Examples**
+
+```bash
+# Clone a file
+juicefs clone /mnt/jfs/file1 /mnt/jfs/file2
+
+# Clone a directory
+juicefs clone /mnt/jfs/dir1 /mnt/jfs/dir2
+
+# Clone while preserving owner, group, and mode
+juicefs clone -p /mnt/jfs/file1 /mnt/jfs/file2
+```
+
+**Options**
+
+<ParamField path="--preserve" type="boolean" default="false">
+  Preserve the UID, GID, and mode of the source. By default, the cloned file uses the executor's UID/GID and a mode calculated from the current umask.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs compact — compact chunks">
+
+Merge fragmented slices within a directory to improve read performance by reducing the number of object storage requests per read.
+
+**Usage**
+
+```bash
+juicefs compact [options] PATH
+```
+
+**Example**
+
+```bash
+juicefs compact /mnt/jfs
+```
+
+**Options**
+
+<ParamField path="--threads" type="number" default="10">
+  Number of concurrent threads for compaction tasks.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs rmr — recursive remove">
+
+Remove all files and subdirectories under a path. Similar to `rm -rf` but bypasses the kernel and operates directly on metadata, making it much faster for large directories.
+
+<Note>
+If trash is enabled on the volume, deleted files are moved to trash rather than immediately destroyed.
+</Note>
+
+**Usage**
+
+```bash
+juicefs rmr [options] PATH ...
+```
+
+**Example**
+
+```bash
+juicefs rmr /mnt/jfs/foo
+```
+
+**Options**
+
+<ParamField path="--skip-trash" type="boolean" default="false">
+  Skip trash and delete files immediately. Requires root privileges.
+</ParamField>
+
+<ParamField path="--threads" type="number" default="50">
+  Number of concurrent delete threads (maximum 255).
+</ParamField>
+
+</Accordion>
+
+<Accordion title="juicefs warmup — cache pre-warming">
+
+See the [Tool commands — warmup](#juicefs-warmup--warm-up-local-cache) section above.
+
+</Accordion>
+
+<Accordion title="juicefs tier — manage storage tiers">
+
+Manage storage tiers for a volume. Storage tiers allow you to assign different object storage classes (e.g., S3 Standard vs S3 Glacier) to different directories or files.
+
+**Subcommands**
+
+| Subcommand | Description |
+|---|---|
+| `tier list META-URL` | List all configured storage tiers and their storage classes. |
+| `tier set META-URL PATH` | Assign a storage tier to a file or directory. |
+| `tier restore META-URL PATH` | Restore objects from archival storage back to the active tier. |
+
+**Usage**
+
+```bash
+# List storage tiers
+juicefs tier list redis://localhost
+
+# Assign tier 1 to a directory
+juicefs tier set redis://localhost --id 1 /dir1
+
+# Assign tier 2 recursively to all files under a directory
+juicefs tier set redis://localhost --id 2 /dir1 -r
+
+# Reset a file back to the default tier (0)
+juicefs tier set redis://localhost --id 0 /file1
+
+# Restore objects in a directory from archival storage
+juicefs tier restore redis://localhost /dir1
+```
+
+**Options (tier set)**
+
+<ParamField path="--id" type="number">
+  Tier ID to assign (0–3). `0` is the default tier. Tiers 1–3 must be defined in the volume configuration.
+</ParamField>
+
+<ParamField path="--recursive, -r" type="boolean" default="false">
+  Apply the tier assignment recursively to all files and subdirectories under the target path.
+</ParamField>
+
+<ParamField path="--force, -f" type="boolean" default="false">
+  Force rewriting objects to the tier's current storage class, even if the tier ID is unchanged. Useful after the `--tier-sc` configuration has been changed.
+</ParamField>
+
+</Accordion>
+
+</AccordionGroup>

@@ -1,0 +1,133 @@
+---
+title: "Release Notes"
+description: "JuiceFS Community Edition release notes, upgrade guides, and version compatibility information."
+---
+
+For a complete list of all releases, see [GitHub Releases](https://github.com/juicedata/juicefs/releases).
+
+## Version numbering
+
+JuiceFS Community Edition uses [semantic versioning](https://semver.org): `x.y.z`.
+
+| Component | Meaning |
+|---|---|
+| Major (`x`) | Production-ready when ≥ 1. Changes indicate major features, architectural changes, or backward-incompatible data format changes. |
+| Minor (`y`) | New features, performance improvements, or bug fixes that are backward compatible. |
+| Patch (`z`) | Minor updates or bug fixes that do not affect compatibility. |
+
+## Upgrading
+
+JuiceFS client is a single binary. In most cases, upgrading means replacing the old binary with the new one. Some minor releases include additional migration steps described in the sections below.
+
+<AccordionGroup>
+
+  <Accordion title="JuiceFS v1.1">
+    <Note>
+      If you are running a version earlier than v1.0, upgrade to v1.0 first before upgrading to v1.1.
+    </Note>
+
+    JuiceFS v1.1 (specifically v1.1.0-beta2) introduced two new features:
+
+    - [**Directory Statistics**](https://juicefs.com/docs/community/guide/dir-stats) — tracks per-directory usage
+    - [**Directory Quota**](https://juicefs.com/docs/community/guide/quota#directory-quota) — enforces storage limits per directory
+
+    These features did not exist in older clients. Writing with an old client while these features are enabled will cause large deviations in directory statistics.
+
+    **If you do not need Directory Statistics or Directory Quota**, you can upgrade by simply replacing the client binary — no additional steps required.
+
+    **If you want to enable these features**, follow the recommended upgrade steps below.
+
+    ### Default behavior
+
+    - **Newly created file systems:** Directory Statistics and Directory Quota are automatically enabled.
+    - **Existing file systems:** Both features are disabled by default.
+      - Enable Directory Statistics independently with `juicefs config`.
+      - Directory Statistics is enabled automatically when you set a Directory Quota.
+
+    ### Recommended upgrade steps
+
+    <Steps>
+      <Step title="Upgrade all client binaries to v1.1">
+        Replace the binary on every node that accesses the file system.
+      </Step>
+      <Step title="Block reconnections from old clients">
+        ```bash
+        juicefs config META-URL --min-client-version 1.1.0-A
+        ```
+      </Step>
+      <Step title="Restart the service">
+        Remount, restart the gateway, or restart any other JuiceFS service at a convenient time.
+      </Step>
+      <Step title="Verify all clients are v1.1+">
+        ```bash
+        juicefs status META-URL | grep -w Version
+        ```
+      </Step>
+      <Step title="Enable the new features">
+        Follow the [Directory Statistics](https://juicefs.com/docs/community/guide/dir-stats) and [Directory Quota](https://juicefs.com/docs/community/guide/quota#directory-quota) guides.
+      </Step>
+    </Steps>
+  </Accordion>
+
+  <Accordion title="JuiceFS v1.0">
+    JuiceFS v1.0 (specifically v1.0.0-beta3) introduced two compatibility changes. Read this section before upgrading from any version prior to v1.0.
+
+    ### SQL table schema update (non-UTF-8 encoding support)
+
+    JuiceFS v1.0 changed the SQL table schema to support encodings other than UTF-8. For existing file systems you must upgrade the schema manually.
+
+    <Note>
+      This schema upgrade is only required if you need to store filenames or symlink targets with non-UTF-8 characters. The upgrade may cause temporary performance degradation on running services.
+    </Note>
+
+    Upgrade the schema after upgrading all clients.
+
+    **MySQL / MariaDB:**
+
+    ```sql
+    alter table jfs_edge
+        modify name varbinary(255) not null;
+    alter table jfs_symlink
+        modify target varbinary(4096) not null;
+    ```
+
+    **PostgreSQL:**
+
+    ```sql
+    alter table jfs_edge
+        alter column name type bytea using name::bytea;
+    alter table jfs_symlink
+        alter column target type bytea using target::bytea;
+    ```
+
+    **SQLite:**
+
+    SQLite does not support `ALTER COLUMN`. Use `juicefs dump` and `juicefs load` to migrate the metadata:
+
+    ```bash
+    juicefs dump META-URL meta-backup.json
+    juicefs load NEW-META-URL meta-backup.json
+    ```
+
+    See [Metadata Backup and Recovery](/administration/metadata-backup) for details.
+
+    ### New session management format
+
+    JuiceFS v1.0 uses a new session management format. Clients older than v1.0 cannot see sessions created by v1.0+ clients via `juicefs status` or `juicefs destroy`. New clients can see all sessions.
+
+    **Recommended upgrade steps:**
+
+    <Steps>
+      <Step title="Upgrade all client binaries to v1.0">
+        Replace the binary on every node.
+      </Step>
+      <Step title="Upgrade the SQL table schema if needed">
+        Run the schema migration SQL shown above for MySQL/PostgreSQL, or use dump/load for SQLite.
+      </Step>
+      <Step title="Restart all services">
+        Remount, restart gateways, or restart any other JuiceFS service.
+      </Step>
+    </Steps>
+  </Accordion>
+
+</AccordionGroup>

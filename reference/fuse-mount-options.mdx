@@ -1,0 +1,167 @@
+---
+title: "FUSE Mount Options"
+description: "FUSE-specific mount options you can pass to juicefs mount via the -o flag."
+---
+
+JuiceFS uses FUSE to mount file systems locally. The `-o` flag on `juicefs mount` accepts a comma-separated list of FUSE-level options that control kernel-FUSE interaction, access control, and debug output.
+
+## Passing mount options
+
+There are two ways to specify FUSE mount options.
+
+**Using `-o` on the command line:**
+
+```bash
+juicefs mount -d -o allow_other,writeback_cache sqlite3://myjfs.db ~/jfs
+```
+
+**In `/etc/fstab`**, add options to the options field separated by commas:
+
+```
+# <file system>             <mount point>  <type>    <options>                    <dump>  <pass>
+redis://localhost:6379/1    /jfs           juicefs   _netdev,allow_other,writeback_cache   0       0
+```
+
+---
+
+## Available options
+
+<AccordionGroup>
+
+<Accordion title="default_permissions">
+
+Enables kernel-level permission checks in addition to JuiceFS's own permission checks. Both must succeed for an operation to proceed.
+
+This option is **automatically enabled** when JuiceFS is mounted. You do not need to specify it explicitly.
+
+<Tip>
+The kernel checks standard Unix permission bits (mode, UID, GID, and directory ownership). When both the kernel and JuiceFS checks are active, the more restrictive of the two takes effect.
+</Tip>
+
+**Example**
+
+```bash
+# default_permissions is enabled automatically — no action needed
+juicefs mount redis://localhost /mnt/jfs
+```
+
+</Accordion>
+
+<Accordion title="allow_other">
+
+By default, a FUSE file system is only accessible to the user who mounted it. `allow_other` overrides this restriction and allows other users to access the mount point.
+
+**Behavior by privilege level:**
+
+- **Root mounts:** `allow_other` is assumed automatically. You do not need to add it explicitly.
+- **Non-root mounts:** You must first enable `user_allow_other` in `/etc/fuse.conf`, then pass `allow_other` when mounting.
+
+**Enabling `user_allow_other` in `/etc/fuse.conf`:**
+
+```
+# /etc/fuse.conf
+user_allow_other
+```
+
+**Mounting with `allow_other` as a non-root user:**
+
+```bash
+juicefs mount -d -o allow_other sqlite3://myjfs.db /mnt/jfs
+```
+
+<Warning>
+Enabling `allow_other` grants all local users access to the file system. Combine it with appropriate file-level permissions and consider `--root-squash` or `--all-squash` flags on the `juicefs mount` command to restrict privileged access.
+</Warning>
+
+</Accordion>
+
+<Accordion title="writeback_cache">
+
+Enables FUSE writeback-cache mode. In this mode, the kernel buffers small writes and returns immediately from `write()` syscalls, deferring the actual I/O to the kernel's write-back machinery.
+
+<Note>
+`writeback_cache` requires Linux kernel 3.15 or later.
+</Note>
+
+This option is most effective when your workload involves many small sequential writes, for example writing 100-byte records in a tight loop. For large sequential writes, the default (write-through) mode is typically already efficient.
+
+**Example**
+
+```bash
+juicefs mount -d -o writeback_cache sqlite3://myjfs.db /mnt/jfs
+```
+
+<Tip>
+`writeback_cache` is a FUSE kernel-level option and is distinct from JuiceFS's own `--writeback` mount flag. The `--writeback` flag controls whether JuiceFS uploads data blocks to object storage in the background; `writeback_cache` controls kernel-to-FUSE write behavior.
+</Tip>
+
+</Accordion>
+
+<Accordion title="user_id and group_id">
+
+Set the owner UID and GID reported for the mounted file system as a whole. This affects higher-level permission validation at the file system level, distinct from per-file or per-directory UID/GID.
+
+<Note>
+When `allow_other` is also specified, `user_id` and `group_id` have no effect.
+</Note>
+
+**Example**
+
+```bash
+sudo juicefs mount -o user_id=100,group_id=100 redis://localhost /mnt/jfs
+```
+
+| Option | Description |
+|--------|-------------|
+| `user_id=UID` | UID to report as the file system owner. |
+| `group_id=GID` | GID to report as the file system group. |
+
+</Accordion>
+
+<Accordion title="debug">
+
+Enables debug output from the underlying FUSE library (`go-fuse`) and writes it to `juicefs.log`.
+
+<Note>
+This option controls debug logging from the `go-fuse` library specifically. It is separate from the JuiceFS client's own `--debug` / `-v` global flag:
+
+- `-o debug`: debug output from the FUSE kernel interface layer (`go-fuse`)
+- `--debug` / `-v`: debug output from the JuiceFS client itself (metadata, caching, object storage)
+
+Both can be enabled simultaneously.
+</Note>
+
+**Example**
+
+```bash
+juicefs mount -d -o debug redis://localhost /mnt/jfs
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Common combinations
+
+| Use case | Options |
+|----------|---------|
+| Allow all users to read and write | `-o allow_other` |
+| Improve small-write throughput | `-o writeback_cache` |
+| Both | `-o allow_other,writeback_cache` |
+| Set file system owner for non-root mount | `-o user_id=1000,group_id=1000` |
+| FUSE library diagnostics | `-o debug` |
+
+---
+
+## Interaction with JuiceFS flags
+
+Some JuiceFS-level mount flags complement or overlap with FUSE options:
+
+| JuiceFS flag | Related FUSE option | Notes |
+|--------------|---------------------|-------|
+| `--writeback` | `writeback_cache` | Different layers: `--writeback` manages object storage uploads; `writeback_cache` manages the kernel write-back buffer. |
+| `--enable-xattr` | — | Enables extended attribute support at the JuiceFS level; no corresponding `-o` flag needed. |
+| `--root-squash UID:GID` | — | Maps root (UID 0) to a non-privileged user. Complement to `allow_other`. |
+| `--all-squash UID:GID` | — | Maps all users to a single UID:GID. |

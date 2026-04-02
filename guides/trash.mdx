@@ -1,0 +1,201 @@
+---
+title: "Trash & file recovery"
+description: "JuiceFS moves deleted files to a hidden .trash directory before permanent deletion. Learn how to configure retention, recover files, and purge trash."
+---
+
+JuiceFS enables trash by default. When a file is deleted, it is moved to a hidden `.trash` directory at the file system root and retained for a configurable number of days before being permanently purged.
+
+<Note>
+  Trash requires JuiceFS v1.0.0 or later. If you are upgrading from an older version, upgrade all JuiceFS clients first, then enable trash using `juicefs config`.
+</Note>
+
+Until a trashed file's retention period expires, file system usage reported by `df -h` does not decrease and the corresponding object storage data is still present.
+
+## Configure trash retention
+
+Use `--trash-days` with `juicefs format` or `juicefs config` to set the number of days deleted files are kept:
+
+```bash
+# Set 7-day retention when creating a new file system
+juicefs format META-URL myjfs --trash-days=7
+
+# Update retention on an existing file system
+juicefs config META-URL --trash-days=7
+
+# Disable trash entirely
+juicefs config META-URL --trash-days=0
+```
+
+Automatic trash cleanup runs as a background job in the JuiceFS client. For cleanup to work:
+
+- At least one mount point must be online.
+- Do not use `--no-bgjob` when mounting the file system.
+
+## Recover deleted files
+
+Deleted files are stored under `.trash` with the following path format:
+
+```
+.trash/YYYY-MM-DD-HH/[parent-inode]-[file-inode]-[filename]
+```
+
+Where `YYYY-MM-DD-HH` is the UTC time of deletion.
+
+### Simple recovery
+
+If you know when the file was deleted and its name, move it back using `mv`:
+
+```bash
+mv /jfs/.trash/2022-11-30-10/[parent-inode]-[file-inode]-[filename] /jfs/
+```
+
+### Recover when you don't know the filename
+
+Files in trash lose their directory structure — they are stored flat with their parent inode embedded in the filename. Use `juicefs info` to find the parent directory inode and locate the files:
+
+```bash
+# Find the inode of the parent directory
+juicefs info /jfs/data
+
+# Assuming the inode of /jfs/data is 3, search for its files in trash
+find /jfs/.trash -name '3-*'
+
+# Recover all files from that directory
+mv /jfs/.trash/2022-11-30-10/3-* /jfs/data/
+```
+
+<Note>
+  Only the root user has write access to `.trash`. Regular users with read permission on the original files can recover them using `cp` (read-only), but this uses extra storage space.
+</Note>
+
+### Recover a directory tree (v1.1+)
+
+When an entire directory is deleted, its structure is flattened in trash:
+
+```bash
+$ juicefs rmr data
+
+$ tree .trash/2023-08-14-05
+.trash/2023-08-14-05
+├── 1-12-data
+├── 12-13-app1
+├── 12-15-app2
+├── 13-14-config
+├── 14-17-config.json
+├── 15-16-config
+└── 16-18-config.json
+```
+
+Use `juicefs restore` to reconstruct the original directory structure within trash before recovering:
+
+<Steps>
+  <Step title="Rebuild the directory structure in trash">
+    ```bash
+    juicefs restore $META_URL 2023-08-14-05
+    ```
+  </Step>
+  <Step title="Preview the restored structure">
+    ```bash
+    tree .trash/2023-08-14-05
+    # .trash/2023-08-14-05
+    # └── 1-12-data
+    #     ├── app1
+    #     │   └── config
+    #     │       └── config.json
+    #     └── app2
+    #         └── config
+    #             └── config.json
+    ```
+  </Step>
+  <Step title="Recover all files">
+    ```bash
+    # Recover the entire tree
+    juicefs restore $META_URL 2023-08-14-05 --put-back
+
+    # Or recover a specific subdirectory using mv
+    mv /jfs/.trash/2023-08-14-05/1-12-data/app1 /jfs/data/
+    ```
+  </Step>
+</Steps>
+
+## Permanently purge trash
+
+Expired files are cleaned up automatically by the background job (runs every hour by default). When many expired files are present, cleanup may take time to visibly reduce storage capacity.
+
+To permanently delete files before expiration, you need root privileges:
+
+```bash
+# Delete a specific trash time bucket
+juicefs rmr /jfs/.trash/2022-11-30-10/
+
+# Or use the system rm command
+rm -rf /jfs/.trash/2022-11-30-10/
+```
+
+<Warning>
+  Purging trash is irreversible. Files deleted from `.trash` cannot be recovered.
+</Warning>
+
+To increase deletion throughput for large amounts of trash, mount multiple mount points simultaneously — each client runs its own background cleanup job.
+
+## Skip trash for specific files or directories
+
+You can mark individual files or directories to bypass trash and delete permanently using `chattr`:
+
+```bash
+# Set the 's' flag to skip trash for a directory
+chattr +s /jfs/data/temp/
+```
+
+When a file or directory has the `s` flag set, it is permanently deleted when removed, bypassing `.trash`. New files or directories created inside a flagged directory inherit the flag automatically.
+
+<Note>
+  Enable `--enable-ioctl` when mounting to allow `chattr` to modify file attributes:
+
+  ```bash
+  juicefs mount --enable-ioctl redis://127.0.0.1:6379/1 /mnt/myjfs
+  ```
+</Note>
+
+## Stale slices in trash
+
+In addition to user-deleted files, JuiceFS also keeps stale data slices in trash — these are leftover blocks from file edits and overwrites. They are not visible under `.trash` but still consume object storage space.
+
+Check the scale of stale slices:
+
+```bash
+juicefs status META-URL --more
+# ...
+#           Trash Slices: 27
+#           Trash Slices: 783.0 b (783 Bytes)
+# ...
+```
+
+Stale slices follow the same expiration settings as deleted files. To remove them before expiration:
+
+```bash
+# Temporarily disable trash
+juicefs config META-URL --trash-days 0
+
+# Optionally compact slices
+juicefs gc META-URL --compact
+
+# Purge leaked objects
+juicefs gc META-URL --delete
+
+# Re-enable trash when done
+juicefs config META-URL --trash-days 7
+```
+
+## Access privileges
+
+| User | Permissions |
+|------|-------------|
+| Any user | Browse `.trash` and see all removed files |
+| Root only | Write, move, or delete files in `.trash` |
+| Regular users | Read files they have permission for (via `cp`) |
+
+Additional notes:
+
+- If JuiceFS is started by a non-root user, add `-o allow_root` to the mount options, or trash cleanup will not work correctly.
+- The `.trash` directory is only accessible from the file system root mount point. It is not available through subdirectory mount points (`--subdir`).

@@ -1,0 +1,303 @@
+---
+title: "Kubernetes CSI Driver"
+description: "Use JuiceFS as persistent storage in Kubernetes with the CSI Driver, hostPath volumes, or by embedding the client directly in containers."
+---
+
+JuiceFS integrates with Kubernetes through multiple approaches. The CSI Driver is recommended for production workloads because it handles mount lifecycle management, automatic mount point recovery, and per-pod isolation automatically.
+
+## Approaches overview
+
+<CardGroup cols={2}>
+  <Card title="CSI Driver" icon="layer-group">
+    Full lifecycle management with StorageClass, PVC, and PV support. Recommended for production.
+  </Card>
+  <Card title="hostPath volume" icon="server">
+    Simple setup — mount JuiceFS on every worker node and reference it as a hostPath in pod specs.
+  </Card>
+  <Card title="In-container mount" icon="box">
+    Embed the JuiceFS client in your application image and mount with FUSE inside a privileged container.
+  </Card>
+  <Card title="S3 Gateway / WebDAV" icon="network-wired">
+    Access JuiceFS through the S3-compatible gateway or WebDAV server from any container without FUSE.
+  </Card>
+</CardGroup>
+
+## JuiceFS CSI Driver
+
+The [JuiceFS CSI Driver](https://juicefs.com/docs/csi/introduction) is the recommended way to use JuiceFS in Kubernetes. It handles StorageClass provisioning, PersistentVolumeClaim binding, mount lifecycle management, and automatic mount point recovery.
+
+<Note>
+  For complete CSI Driver documentation — including static and dynamic provisioning, advanced mount options, and troubleshooting — see the [JuiceFS CSI Driver docs](https://juicefs.com/docs/csi/introduction).
+</Note>
+
+### Install the CSI Driver
+
+<Steps>
+  <Step title="Add the Helm repository">
+    ```bash
+    helm repo add juicefs https://juicedata.github.io/charts/
+    helm repo update
+    ```
+  </Step>
+  <Step title="Create a secret with your storage credentials">
+    The CSI Driver reads JuiceFS configuration from a Kubernetes Secret.
+
+    ```bash
+    kubectl create secret generic juicefs-secret \
+      --from-literal=name=myjfs \
+      --from-literal=metaurl=redis://redis.example.com:6379/1 \
+      --from-literal=storage=s3 \
+      --from-literal=bucket=https://mybucket.s3.amazonaws.com \
+      --from-literal=access-key=AKIAIOSFODNN7EXAMPLE \
+      --from-literal=secret-key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY \
+      -n kube-system
+    ```
+  </Step>
+  <Step title="Install with Helm">
+    ```bash
+    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver \
+      -n kube-system
+    ```
+  </Step>
+</Steps>
+
+### Static provisioning
+
+Static provisioning creates a PersistentVolume manually, then binds it to a PersistentVolumeClaim. Use this when you need direct control over mount parameters.
+
+<Steps>
+  <Step title="Create the PersistentVolume">
+    ```yaml
+    apiVersion: v1
+    kind: PersistentVolume
+    metadata:
+      name: juicefs-pv
+    spec:
+      capacity:
+        storage: 10Pi
+      volumeMode: Filesystem
+      accessModes:
+        - ReadWriteMany
+      persistentVolumeReclaimPolicy: Retain
+      csi:
+        driver: csi.juicefs.com
+        volumeHandle: juicefs-pv
+        fsType: juicefs
+        nodePublishSecretRef:
+          name: juicefs-secret
+          namespace: kube-system
+    ```
+  </Step>
+  <Step title="Create the PersistentVolumeClaim">
+    ```yaml
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: juicefs-pvc
+      namespace: default
+    spec:
+      accessModes:
+        - ReadWriteMany
+      volumeMode: Filesystem
+      storageClassName: ""
+      resources:
+        requests:
+          storage: 10Pi
+      volumeName: juicefs-pv
+    ```
+  </Step>
+  <Step title="Use the PVC in a pod">
+    ```yaml
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: juicefs-app
+    spec:
+      containers:
+        - name: app
+          image: busybox
+          command: ["sh", "-c", "echo hello > /data/hello.txt && sleep 3600"]
+          volumeMounts:
+            - name: jfs-data
+              mountPath: /data
+      volumes:
+        - name: jfs-data
+          persistentVolumeClaim:
+            claimName: juicefs-pvc
+    ```
+  </Step>
+</Steps>
+
+### Dynamic provisioning
+
+Dynamic provisioning uses a StorageClass to automatically create PersistentVolumes on demand when a PVC is created.
+
+<Steps>
+  <Step title="Create the StorageClass">
+    ```yaml
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: juicefs-sc
+    provisioner: csi.juicefs.com
+    parameters:
+      csi.storage.k8s.io/provisioner-secret-name: juicefs-secret
+      csi.storage.k8s.io/provisioner-secret-namespace: kube-system
+      csi.storage.k8s.io/node-publish-secret-name: juicefs-secret
+      csi.storage.k8s.io/node-publish-secret-namespace: kube-system
+    reclaimPolicy: Retain
+    volumeBindingMode: Immediate
+    ```
+  </Step>
+  <Step title="Create a PVC referencing the StorageClass">
+    ```yaml
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: juicefs-pvc
+      namespace: default
+    spec:
+      accessModes:
+        - ReadWriteMany
+      resources:
+        requests:
+          storage: 10Gi
+      storageClassName: juicefs-sc
+    ```
+  </Step>
+  <Step title="Reference the PVC in your deployment">
+    ```yaml
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: my-app
+    spec:
+      selector:
+        matchLabels:
+          app: my-app
+      template:
+        metadata:
+          labels:
+            app: my-app
+        spec:
+          containers:
+            - name: app
+              image: busybox
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: juicefs-pvc
+    ```
+  </Step>
+</Steps>
+
+## hostPath volume
+
+If you do not need pod-level isolation or per-pod mount parameters, mounting JuiceFS on each Kubernetes worker node and referencing it via `hostPath` is the simplest approach.
+
+<Steps>
+  <Step title="Install and mount JuiceFS on all worker nodes">
+    Install the JuiceFS client and mount the file system on every node. Automated deployment tooling is recommended for this step.
+
+    ```bash
+    # Install JuiceFS on each node
+    curl -sSL https://d.juicefs.com/install | sh -
+
+    # Mount the file system (assuming JuiceFS is configured)
+    juicefs mount redis://localhost/1 /jfs
+    ```
+  </Step>
+  <Step title="Reference the mount point in your pod spec">
+    ```yaml
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: juicefs-app
+    spec:
+      containers:
+        - name: app
+          image: busybox
+          volumeMounts:
+            - name: jfs-data
+              mountPath: /opt/app-data
+      volumes:
+        - name: jfs-data
+          hostPath:
+            # Assuming JuiceFS is mounted on /jfs
+            path: "/jfs/myapp/"
+            type: Directory
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  With `hostPath`, all pods on a node share the same mount point. You cannot apply different mount options per pod, and there is no data isolation between applications. If a new node is added to the cluster, JuiceFS must be installed and mounted during node initialization or pods will fail to schedule.
+</Warning>
+
+### Startup order with Docker runtime
+
+If you are using Docker as the Kubernetes container runtime, ensure JuiceFS mounts before Docker starts. Use a systemd drop-in override:
+
+```ini title="/etc/systemd/system/docker.service.d/override.conf"
+[Unit]
+# Use below command to obtain JuiceFS mount service name
+# systemctl list-units | grep "\.mount"
+After=network-online.target firewalld.service containerd.service jfs.mount
+```
+
+## Mount JuiceFS in a container
+
+In cases where neither the CSI Driver nor `hostPath` is suitable, you can embed the JuiceFS client in your application image and mount directly inside the container.
+
+### Build a custom image
+
+```dockerfile title="Dockerfile"
+FROM alpine:latest
+LABEL maintainer="Juicedata <https://juicefs.com>"
+
+# Install JuiceFS client
+RUN apk add --no-cache curl && \
+  JFS_LATEST_TAG=$(curl -s https://api.github.com/repos/juicedata/juicefs/releases/latest | grep 'tag_name' | cut -d '"' -f 4 | tr -d 'v') && \
+  wget "https://github.com/juicedata/juicefs/releases/download/v${JFS_LATEST_TAG}/juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz" && \
+  tar -zxf "juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz" && \
+  install juicefs /usr/bin && \
+  rm juicefs "juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz" && \
+  rm -rf /var/cache/apk/* && \
+  apk del curl
+
+ENTRYPOINT ["/usr/bin/juicefs", "mount"]
+```
+
+### Enable privileged mode
+
+JuiceFS uses FUSE to mount the file system. Containers that mount JuiceFS directly must run in privileged mode:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-run
+spec:
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+        - name: nginx
+          image: linuxserver/nginx
+          ports:
+            - containerPort: 80
+          securityContext:
+            privileged: true
+```
+
+<Warning>
+  `privileged: true` grants the container access to all host devices and full control of the host kernel. Evaluate security implications thoroughly before using this in production.
+</Warning>

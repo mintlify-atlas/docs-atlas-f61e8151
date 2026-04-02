@@ -1,0 +1,224 @@
+---
+title: "Cache configuration"
+description: "Configure metadata caching, data caching, read-ahead, write-back, and cache warming to optimize JuiceFS performance."
+---
+
+For a file system driven by a combination of object storage and database, cache is an important medium for interacting efficiently between the local client and the remote service. JuiceFS provides several caching mechanisms including metadata caching and data read/write caching.
+
+<Note>
+  Data caching improves performance only when your application repeatedly reads the same files. For one-time access patterns (such as ETL data cleansing), you can safely disable caching to avoid overhead.
+</Note>
+
+## Consistency model
+
+JuiceFS makes tradeoffs between cache and consistency across three areas:
+
+- **Metadata**: default configuration provides "close-to-open" consistency — after a client modifies and closes a file, other clients see the latest state when they reopen it.
+- **Object storage data**: files are split into 4 MiB blocks with unique IDs. Modifications create new blocks, so object storage data is always consistent.
+- **Local disk cache**: consistency depends on disk reliability. Use `--verify-cache-checksum` to detect corrupted cache data.
+
+## Metadata cache
+
+JuiceFS manages metadata cache in two places: the kernel (via the FUSE API) and client process memory.
+
+<Tabs>
+  <Tab title="Kernel metadata cache">
+    JuiceFS caches file attributes, entry inodes, and directory entries in the kernel. Control their TTLs at mount time:
+
+    ```bash
+    # File attribute cache TTL in seconds (default: 1)
+    --attr-cache=1
+
+    # File entry cache TTL in seconds (default: 1)
+    --entry-cache=1
+
+    # Directory entry cache TTL in seconds (default: 1)
+    --dir-entry-cache=1
+
+    # Negative lookup cache TTL in seconds (default: 0)
+    --negative-entry-cache=1
+    ```
+
+    Caching metadata in the kernel for 1 second significantly speeds up `lookup` and `getattr` system calls. Note that `entry` cache is built gradually upon file access and does not provide a complete directory listing, so `readdir` / `ls` calls cannot use it.
+  </Tab>
+  <Tab title="Client memory metadata cache">
+    When JuiceFS opens a file, its attributes (including the chunk/slice layout) are cached in client process memory. By default, `open` calls always query the metadata service to maintain close-to-open consistency.
+
+    Use `--open-cache` to specify a TTL so that `getattr` and `open` calls can reuse cached slice information without querying the metadata service:
+
+    ```bash
+    juicefs mount --open-cache 3600 redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+
+    <Warning>
+      With `--open-cache` enabled, JuiceFS no longer operates under close-to-open consistency. Use this only for read-intensive or read-only scenarios such as AI model training.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Read/write buffer
+
+The read/write buffer is memory allocated to the JuiceFS client, controlled by `--buffer-size` (default: 300 MiB). All I/O passes through this buffer, making it the primary tuning target for large-scale workloads.
+
+```bash
+juicefs mount --buffer-size 1024 redis://127.0.0.1:6379/1 /mnt/myjfs
+```
+
+### Readahead and prefetch
+
+JuiceFS performs two types of proactive data fetching:
+
+- **Readahead**: during sequential reads, the client downloads data ahead of the current read offset. The maximum readahead window is controlled by `--max-readahead`. Set it to `0` to disable readahead for random-read workloads.
+- **Prefetch**: when a block is randomly read at a small offset range, the entire block is downloaded asynchronously (controlled by `--prefetch`, default: 1 thread). Set `--prefetch=0` to disable if your access pattern is sparse random reads across very large files.
+
+<Tip>
+  Increasing `--max-readahead` and `--buffer-size` together improves sequential read performance. Note that a single large-file sequential read never consumes the full buffer — readahead uses between 1/4 and 1/2 of the total buffer size.
+</Tip>
+
+### Write behavior
+
+A successful `write` call commits data only to the buffer, not to object storage. The actual upload happens during `flush`, which is triggered automatically when:
+
+- A pending slice exceeds its chunk boundary
+- A slice has waited in the buffer for a configured duration
+- The application calls `fsync`, `fdatasync`, or `close`
+
+## Data cache
+
+<Tabs>
+  <Tab title="Kernel page cache">
+    The kernel builds a page cache for opened files. If a file's `mtime` has not changed, subsequent reads come directly from the page cache at near-memory speeds (latency in microseconds, throughput up to several GiB/s).
+
+    JuiceFS tracks recently opened files and invalidates the relevant page cache on the next `open` if the file has been modified, ensuring clients always read the latest data.
+  </Tab>
+  <Tab title="Client read cache">
+    Data downloaded from object storage is cached on local disk. Any local storage device works: HDD, SSD, or even a RAM disk.
+
+    Key options:
+
+    | Option | Default | Description |
+    |--------|---------|-------------|
+    | `--cache-dir` | `/var/jfsCache` (Linux) | Cache directory path |
+    | `--cache-size` | 102400 MiB | Total cache size across all cache directories |
+    | `--free-space-ratio` | 0.1 | Minimum free disk ratio; triggers LRU eviction when breached |
+    | `--cache-partial-only` | false | Cache only small reads, not full blocks (useful when object storage throughput exceeds local disk) |
+    | `--prefetch` | 1 | Concurrent block prefetch threads |
+
+    ```bash
+    juicefs mount \
+      --cache-dir /mnt/ssd/jfscache \
+      --cache-size 204800 \
+      --free-space-ratio 0.1 \
+      redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+  </Tab>
+  <Tab title="Kernel writeback-cache mode">
+    Linux kernel 3.15+ supports FUSE writeback-cache mode, which consolidates high-frequency random small writes (10–100 bytes) for significantly better performance. Enable it with:
+
+    ```bash
+    juicefs mount -o writeback_cache redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+
+    <Warning>
+      Writeback-cache mode converts sequential writes into random writes, which hurts sequential write performance. Only enable this for intensive random-write scenarios.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Client write cache (writeback mode)
+
+Enabling client write cache improves performance when writing large numbers of small files. Without it, each write waits for the data to upload to object storage before the operation returns. With `--writeback`, writes commit to the local cache directory first and upload asynchronously.
+
+```bash
+juicefs mount --writeback redis://127.0.0.1:6379/1 /mnt/myjfs
+```
+
+<Warning>
+  Client write cache carries data-loss risk: if cached data is lost before uploading (disk failure, power loss), that data cannot be recovered. Do not use `--writeback` when data durability is critical.
+</Warning>
+
+Additional caveats:
+
+- Write cache data is stored in `/var/jfsCache/<UUID>/rawstaging/` — do not delete files under this directory.
+- Write cache and read cache share disk space. By default the client may use up to 95% of the cache disk when writeback is enabled.
+- If local disk write speed is lower than object storage upload speed, `--writeback` will worsen performance.
+
+To check upload progress when `--writeback` is active:
+
+```bash
+cd /jfs
+cat .stats | grep "staging"
+# juicefs_staging_block_bytes 1621127168
+# juicefs_staging_blocks 394
+```
+
+Use `--upload-delay` to defer uploads for temporary storage scenarios where files may be deleted before the delay expires:
+
+```bash
+juicefs mount --writeback --upload-delay 30s redis://127.0.0.1:6379/1 /mnt/myjfs
+```
+
+## Cache directory
+
+<Tabs>
+  <Tab title="Default paths">
+    Default cache locations by OS:
+
+    | OS | Default path |
+    |----|-------------|
+    | Linux | `/var/jfsCache` |
+    | macOS | `$HOME/.juicefs/cache` |
+    | Windows | `%USERPROFILE%\.juicefs\cache` |
+
+    On Linux, the default path requires root privileges. For non-root users, set a custom path:
+
+    ```bash
+    juicefs mount --cache-dir ~/jfscache redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+  </Tab>
+  <Tab title="RAM disk">
+    For maximum read performance, use a RAM disk as the cache directory. On Linux, `/dev/shm` is a typical memory-backed filesystem:
+
+    ```bash
+    # Resize /dev/shm to 32 GiB if needed
+    sudo mount -o size=32000M -o remount /dev/shm
+
+    # Mount JuiceFS with RAM disk cache
+    juicefs mount --cache-dir /dev/shm/jfscache redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+
+    Alternatively, use `--cache-dir memory` to store cache directly in the client process memory (cache is lost on restart — suitable for testing only).
+  </Tab>
+  <Tab title="Multiple cache directories">
+    Separate multiple cache paths with `:` (Linux/macOS) or `;` (Windows). The `--cache-size` option applies as a total across all directories:
+
+    ```bash
+    sudo juicefs mount \
+      --cache-dir ~/jfscache:/mnt/ssd/jfscache:/dev/shm/jfscache \
+      --cache-size 307200 \
+      redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+
+    <Note>
+      JuiceFS distributes data evenly across cache directories using a hash strategy. For best results, keep available space roughly equal across directories — unequal sizes lead to underutilized space on larger disks.
+    </Note>
+  </Tab>
+</Tabs>
+
+<Tip>
+  Use a dedicated high-performance disk for the cache directory. Avoid sharing the cache disk with other applications or the OS system disk, as this affects both performance and stability.
+</Tip>
+
+## Cache warming
+
+To improve first-read performance for known files, use `juicefs warmup` to pre-populate the local cache before your workload runs:
+
+```bash
+# Warm up an entire directory
+juicefs warmup /mnt/myjfs/dataset/
+
+# Warm up a specific file list
+juicefs warmup --file /tmp/filelist.txt /mnt/myjfs/
+```
+
+Run `juicefs stats /mnt/myjfs` to monitor buffer usage and cache hit rates before and after tuning cache parameters.

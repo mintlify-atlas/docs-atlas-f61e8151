@@ -1,0 +1,129 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "JuiceFS",
+  "projectDescription": "JuiceFS is an open-source, high-performance distributed POSIX file system built for the cloud, storing data in object storage (e.g., S3) and metadata in databases like Redis, MySQL, or TiKV.",
+  "theme": "aspen",
+  "primaryColor": "#0cbc5c",
+  "lightColor": "#a4dcac",
+  "darkColor": "#0d9355",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Introduction",
+            "pages": [
+              "introduction",
+              "introduction/architecture",
+              "introduction/io-processing"
+            ]
+          },
+          {
+            "group": "Getting Started",
+            "pages": [
+              "getting-started/installation",
+              "getting-started/standalone",
+              "getting-started/distributed"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/kubernetes",
+              "deployment/docker",
+              "deployment/hadoop",
+              "deployment/s3-gateway",
+              "deployment/webdav"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/cache",
+              "guides/sync",
+              "guides/quota",
+              "guides/encryption",
+              "guides/trash"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "administration/monitoring",
+              "administration/status-check",
+              "administration/metadata-backup",
+              "administration/upgrade",
+              "administration/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "CLI Reference",
+            "pages": [
+              "reference/command-reference",
+              "reference/fuse-mount-options",
+              "reference/posix-compatibility"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "reference/metadata-engines",
+              "reference/object-storage",
+              "reference/metrics"
+            ]
+          },
+          {
+            "group": "Performance",
+            "pages": [
+              "reference/benchmark",
+              "reference/performance-guide"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "faq",
+              "release-notes"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Full POSIX compatibility — mount and use like a local file system",
+    "Pluggable metadata engines — Redis, MySQL, TiKV, SQLite, and more",
+    "Wide object storage support — S3, GCS, Azure Blob, Aliyun OSS, and 40+ providers",
+    "Kubernetes CSI Driver for cloud-native persistent storage",
+    "HDFS-compatible Java SDK for big data workloads",
+    "S3-compatible gateway interface",
+    "Strong consistency across thousands of concurrent clients",
+    "Data encryption at rest and in transit",
+    "Built-in data compression with LZ4 and Zstandard",
+    "Cross-platform sync and data management tools"
+  ],
+  "publicApiSurface": [
+    "juicefs format — create and configure a new file system",
+    "juicefs mount — mount a file system",
+    "juicefs umount — unmount a file system",
+    "juicefs gateway — start an S3-compatible gateway",
+    "juicefs webdav — start a WebDAV server",
+    "juicefs sync — sync data between two locations",
+    "juicefs fsck — check and repair a file system",
+    "juicefs bench — run performance benchmarks",
+    "juicefs gc — garbage collect stale data blocks",
+    "juicefs dump / load — export and import metadata",
+    "juicefs status — show file system status",
+    "juicefs warmup — pre-cache data to local storage",
+    "juicefs config — update file system configuration",
+    "juicefs quota — manage directory quotas",
+    "Java SDK (HDFS-compatible)",
+    "Python SDK"
+  ]
+}

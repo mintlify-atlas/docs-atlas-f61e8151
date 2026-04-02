@@ -1,0 +1,244 @@
+---
+title: "Docker & Container Volumes"
+description: "Use JuiceFS as a Docker volume with the volume plugin, mount it directly inside containers, or expose it via S3 Gateway in Docker Compose."
+---
+
+JuiceFS can be used in Docker environments through two main approaches: the Docker volume plugin, which manages mount points through Docker, or running the JuiceFS client directly inside containers.
+
+## Volume plugin
+
+The [JuiceFS Docker volume plugin](https://github.com/juicedata/docker-volume-juicefs) lets you create and mount JuiceFS volumes through standard Docker volume commands. The plugin image contains both the JuiceFS Community Edition and JuiceFS Cloud Service clients.
+
+### Install the plugin
+
+```bash
+docker plugin install juicedata/juicefs
+```
+
+Docker prompts you to grant FUSE device permissions during installation. Accept the prompt to allow the plugin to mount file systems.
+
+You can manage the plugin with these commands:
+
+```bash
+# Disable the plugin
+docker plugin disable juicedata/juicefs
+
+# Upgrade the plugin (must be disabled first)
+docker plugin upgrade juicedata/juicefs
+docker plugin enable juicedata/juicefs
+
+# Remove the plugin
+docker plugin rm juicedata/juicefs
+```
+
+### Create a volume
+
+<Tabs>
+  <Tab title="New file system">
+    Create a volume and format a new JuiceFS file system in one step. Replace each placeholder with your own configuration:
+
+    ```bash
+    docker volume create -d juicedata/juicefs \
+      -o name=<VOLUME_NAME> \
+      -o metaurl=<META_URL> \
+      -o storage=<STORAGE_TYPE> \
+      -o bucket=<BUCKET_NAME> \
+      -o access-key=<ACCESS_KEY> \
+      -o secret-key=<SECRET_KEY> \
+      jfsvolume
+    ```
+  </Tab>
+  <Tab title="Existing file system">
+    For a file system you have already formatted, only the name and metadata URL are required:
+
+    ```bash
+    docker volume create -d juicedata/juicefs \
+      -o name=<VOLUME_NAME> \
+      -o metaurl=<META_URL> \
+      jfsvolume
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  If you need to pass additional environment variables when mounting — for example, cloud provider credentials for Google Cloud — append `-o env=FOO=bar,SPAM=egg` to the `docker volume create` command.
+</Note>
+
+### Use and manage volumes
+
+```bash
+# Mount the volume when creating a container
+docker run -it -v jfsvolume:/opt busybox ls /opt
+
+# Delete the volume (removes only the Docker resource, not the data in JuiceFS)
+docker volume rm jfsvolume
+```
+
+### Docker Compose with the volume plugin
+
+```yaml
+version: '3'
+services:
+  busybox:
+    image: busybox
+    command: "ls /jfs"
+    volumes:
+      - jfsvolume:/jfs
+
+volumes:
+  jfsvolume:
+    driver: juicedata/juicefs
+    driver_opts:
+      name: ${VOL_NAME}
+      # SQLite creates the database file in the plugin container's local path;
+      # sqlite:// will fail when the service is restarted.
+      # See https://github.com/juicedata/docker-volume-juicefs/issues/37
+      metaurl: ${META_URL}
+      storage: ${STORAGE_TYPE}
+      bucket: ${BUCKET}
+      access-key: ${ACCESS_KEY}
+      secret-key: ${SECRET_KEY}
+      # Pass additional environment variables if needed:
+      # env: FOO=bar,SPAM=egg
+```
+
+```bash
+# Start the service
+docker-compose up
+
+# Stop the service and unmount JuiceFS from Docker
+docker-compose down --volumes
+```
+
+### Troubleshoot the volume plugin
+
+If the plugin is not working correctly, upgrade it first, then collect logs.
+
+**Collect JuiceFS client logs** (inside the plugin container):
+
+```bash
+# Confirm the Docker plugins runtime directory
+ls /run/docker/plugins/runtime-root/plugins.moby
+
+# Print plugin container information
+runc --root /run/docker/plugins/runtime-root/plugins.moby list
+
+# Enter the container and print the log
+runc --root /run/docker/plugins/runtime-root/plugins.moby exec \
+  452d2c0cf3fd45e73a93a2f2b00d03ed28dd2bc0c58669cca9d4039e8866f99f \
+  cat /var/log/juicefs.log
+```
+
+<Note>
+  If `ls` returns an empty directory or `juicefs.log` does not exist, the mount itself failed. Check the plugin's own logs next.
+</Note>
+
+**Collect plugin logs** (with systemd):
+
+```bash
+journalctl -f -u docker | grep "plugin="
+```
+
+## JuiceFS client in containers
+
+Running the JuiceFS client directly inside a container gives you more flexibility. You can mount the file system using FUSE, or access it through the S3 Gateway or WebDAV without FUSE.
+
+### Method 1: Build your own image
+
+Add the JuiceFS client to any base image using the official installation script:
+
+```dockerfile title="Dockerfile"
+FROM ubuntu:22.04
+
+# Install JuiceFS using the official one-click installation script
+RUN curl -sSL https://d.juicefs.com/install | sh -
+```
+
+### Method 2: Use the official image
+
+The [`juicedata/mount`](https://hub.docker.com/r/juicedata/mount) image is officially maintained and tagged by version. Community Edition tags include `latest`, `ce`, and version-specific tags such as `ce-v1.1.2` and `ce-nightly`.
+
+<Steps>
+  <Step title="Create the file system">
+    Format a new file system using a temporary container:
+
+    ```bash
+    docker run --rm \
+        juicedata/mount:ce-v1.1.2 juicefs format \
+        --storage s3 \
+        --bucket https://xxx.your-s3-endpoint.com \
+        --access-key=ACCESSKEY \
+        --secret-key=SECRETKEY \
+        rediss://user:password@xxx.your-redis-server.com:6379/1 myjfs
+    ```
+  </Step>
+  <Step title="Mount the file system in a container">
+    Create a container and mount JuiceFS inside it. FUSE requires `--privileged`:
+
+    ```bash
+    docker run --privileged --name myjfs \
+        juicedata/mount:ce-v1.1.2 juicefs mount \
+        rediss://user:password@xxx.your-redis-server.com:6379/1 /mnt
+    ```
+  </Step>
+</Steps>
+
+### Docker Compose with direct mount
+
+This Compose example mounts JuiceFS in a dedicated service and shares the mount point with other containers via a bind mount:
+
+```yaml
+version: "3"
+services:
+  busybox:
+    image: busybox
+    command: "ls /jfs"
+    volumes:
+      - ./mnt:/jfs
+    depends_on:
+      juicefs:
+        condition: service_healthy
+
+  juicefs:
+    image: juicedata/mount:ce-v1.1.2
+    container_name: myjfs
+    volumes:
+      - ./mnt:/mnt:rw,rshared
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    command: ["juicefs", "mount", "rediss://user:password@xxx.your-redis-server.com:6379/1", "/mnt"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "cat /mnt/.control"]
+      interval: 60s
+      retries: 5
+      start_period: 30s
+      timeout: 10s
+```
+
+The JuiceFS service mounts to `/mnt` inside its container, and the `volumes` bind-mount maps `/mnt` to `./mnt` on the host. Other containers reference `./mnt` to access the file system.
+
+### Expose JuiceFS via S3 Gateway in Docker Compose
+
+Use this pattern to expose JuiceFS over the S3 API without requiring FUSE in application containers:
+
+```yaml
+version: "3"
+services:
+  s3-gateway:
+    image: juicedata/mount:ce-v1.1.2
+    container_name: juicefs-s3-gateway
+    environment:
+      - MINIO_ROOT_USER=your-username
+      - MINIO_ROOT_PASSWORD=your-password
+    ports:
+      - "9090:9090"
+    command: ["juicefs", "gateway", "rediss://user:password@xxx.your-redis-server.com:6379/1", "0.0.0.0:9090"]
+    restart: unless-stopped
+```
+
+Access the S3 Gateway console at `http://localhost:9090`. Any S3 client or SDK can read and write files through this endpoint using `MINIO_ROOT_USER` as the access key and `MINIO_ROOT_PASSWORD` as the secret key.

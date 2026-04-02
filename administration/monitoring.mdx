@@ -1,0 +1,254 @@
+---
+title: "Monitoring & Metrics"
+description: "Collect Prometheus metrics, set up Grafana dashboards, and monitor JuiceFS performance in real time."
+---
+
+JuiceFS exposes Prometheus-formatted metrics that you can scrape, store, and visualize. This page explains how to configure the metrics endpoint, connect Prometheus, build a Grafana dashboard, and use the `juicefs stats` command for instant visibility.
+
+## Metrics endpoint
+
+After mounting JuiceFS, the client automatically exposes metrics at `http://localhost:9567/metrics`. You can customize the address with the `--metrics` flag:
+
+```bash
+juicefs mount --metrics localhost:9567 redis://127.0.0.1:6379/1 /mnt/jfs
+```
+
+To verify the endpoint is live:
+
+```bash
+curl http://localhost:9567/metrics
+```
+
+The root directory of every JuiceFS mount point also contains a hidden `.stats` file that exposes the same data:
+
+```bash
+cat /mnt/jfs/.stats
+```
+
+<Tip>Use `juicefs stats` for a live, terminal-based view of these metrics without needing a full observability stack.</Tip>
+
+## Configuring Prometheus
+
+<Steps>
+  <Step title="Install Prometheus">
+    Follow the [Prometheus installation guide](https://prometheus.io/docs/prometheus/latest/installation) if you don't already have Prometheus running.
+  </Step>
+  <Step title="Add a scrape config">
+    Edit `prometheus.yml` and add a job for JuiceFS under `scrape_configs`:
+
+    ```yaml
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      - job_name: "prometheus"
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      - job_name: "juicefs"
+        static_configs:
+          - targets: ["localhost:9567"]
+    ```
+  </Step>
+  <Step title="Start Prometheus">
+    ```bash
+    ./prometheus --config.file=prometheus.yml
+    ```
+
+    Open `http://localhost:9090` to confirm Prometheus is scraping the JuiceFS target.
+  </Step>
+</Steps>
+
+## Grafana dashboard
+
+<Steps>
+  <Step title="Add Prometheus as a data source">
+    In Grafana, create a new data source of type **Prometheus**:
+
+    - **Name**: A descriptive name, such as the file system name.
+    - **URL**: `http://localhost:9090`
+  </Step>
+  <Step title="Import the official dashboard">
+    Import the JuiceFS Grafana dashboard using ID **20794** or by visiting [grafana.com/grafana/dashboards/20794](https://grafana.com/grafana/dashboards/20794). The dashboard covers FUSE throughput, metadata latency, cache hit rates, object storage request rates, and more.
+  </Step>
+</Steps>
+
+## Available metrics
+
+### File system
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_used_space` | Total used space | bytes |
+| `juicefs_used_inodes` | Total number of inodes | |
+
+### Operating system
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_uptime` | Total running time | seconds |
+| `juicefs_cpu_usage` | Accumulated CPU usage | seconds |
+| `juicefs_memory` | Used memory | bytes |
+
+### Metadata engine
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_transaction_durations_histogram_seconds` | Transaction latency distributions | seconds |
+| `juicefs_transaction_restart` | Number of times a transaction restarted | |
+
+### FUSE
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_fuse_read_size_bytes` | Size distributions of read requests | bytes |
+| `juicefs_fuse_written_size_bytes` | Size distributions of write requests | bytes |
+| `juicefs_fuse_ops_durations_histogram_seconds` | Operations latency distributions | seconds |
+| `juicefs_fuse_open_handlers` | Number of open files and directories | |
+
+### Cache
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_blockcache_blocks` | Number of cached blocks | |
+| `juicefs_blockcache_bytes` | Size of cached blocks | bytes |
+| `juicefs_blockcache_hits` | Count of cached block hits | |
+| `juicefs_blockcache_miss` | Count of cached block misses | |
+| `juicefs_blockcache_hit_bytes` | Size of cached block hits | bytes |
+| `juicefs_blockcache_miss_bytes` | Size of cached block misses | bytes |
+| `juicefs_blockcache_write_bytes` | Size of cached block writes | bytes |
+| `juicefs_blockcache_read_hist_seconds` | Latency distributions of local cache reads | seconds |
+| `juicefs_blockcache_write_hist_seconds` | Latency distributions of local cache writes | seconds |
+| `juicefs_staging_blocks` | Number of blocks in the staging path | |
+| `juicefs_staging_block_bytes` | Total bytes in the staging path | bytes |
+
+### Object storage
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_object_request_durations_histogram_seconds` | Object storage request latency distributions | seconds |
+| `juicefs_object_request_errors` | Count of failed requests to object storage | |
+| `juicefs_object_request_data_bytes` | Size of requests to object storage | bytes |
+
+### SDK
+
+| Metric | Description | Unit |
+|---|---|---|
+| `juicefs_sdk_read_size_bytes` | Size distributions of read requests | bytes |
+| `juicefs_sdk_written_size_bytes` | Size distributions of write requests | bytes |
+| `juicefs_sdk_ops_durations_histogram_seconds` | Operations latency distributions | seconds |
+
+All metrics include the global labels `vol_name` (volume name), `instance` (host and port), and `mp` (mount point path).
+
+## Real-time stats with `juicefs stats`
+
+`juicefs stats` reads internal metrics directly from the mount point and displays them in a `dstat`-style terminal view, updated every second by default.
+
+```bash
+juicefs stats /mnt/jfs
+```
+
+To see more metrics (transaction details, object request counts):
+
+```bash
+juicefs stats /mnt/jfs -l 1
+```
+
+**Flags:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--schema` | `ufmco` | Sections to display: `t` time, `u` usage, `f` fuse, `m` meta, `c` blockcache, `o` object, `g` go |
+| `--interval` | `1` | Seconds between each update |
+| `--verbosity`, `-l` | `0` | Verbosity level — `1` adds txn, retry, and object request counts |
+| `--count`, `-c` | | Exit after this many updates |
+
+The output columns map directly to Prometheus metrics:
+
+<CardGroup cols={2}>
+  <Card title="usage" icon="gauge">
+    CPU usage, memory, buffer size (`--buffer-size`), and internal store cache size at verbosity 1.
+  </Card>
+  <Card title="fuse" icon="hard-drive">
+    FUSE operations per second, average latency, and read/write bandwidth.
+  </Card>
+  <Card title="meta" icon="database">
+    Metadata operations per second and latency. At verbosity 1: write transactions and retry counts.
+  </Card>
+  <Card title="blockcache" icon="layers">
+    Local cache read and write bandwidth. High miss rates suggest the cache is undersized.
+  </Card>
+  <Card title="object" icon="cloud">
+    Object storage GET and PUT bandwidth. At verbosity 1: request counts and delete latency.
+  </Card>
+  <Card title="go" icon="code">
+    Go runtime allocated memory and total system memory (verbosity 1 with `g` in schema).
+  </Card>
+</CardGroup>
+
+## Collecting metrics from other deployment types
+
+### Kubernetes CSI Driver
+
+See the [CSI Driver going-to-production guide](https://juicefs.com/docs/csi/administration/going-production#monitoring) for Prometheus scrape configuration targeting pods.
+
+### S3 Gateway
+
+The S3 Gateway exposes metrics at `http://localhost:9567/metrics` by default:
+
+```bash
+juicefs gateway --metrics localhost:9567 ...
+```
+
+For Kubernetes deployments, use a `ServiceMonitor` with Prometheus Operator:
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: juicefs-s3-gateway
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: juicefs-s3-gateway
+  endpoints:
+    - port: metrics
+```
+
+### Hadoop Java SDK
+
+The Hadoop Java SDK can push metrics to Pushgateway, Graphite, or any Prometheus remote write endpoint.
+
+**Pushgateway:**
+
+```xml
+<property>
+  <name>juicefs.push-gateway</name>
+  <value>host:port</value>
+</property>
+```
+
+**Remote write (Prometheus, VictoriaMetrics, Grafana Mimir, etc.):**
+
+```xml
+<property>
+  <name>juicefs.push-remote-write</name>
+  <value>http://host:port/api/v1/write</value>
+</property>
+```
+
+The default push interval is 10 seconds, adjustable via `juicefs.push-interval`.
+
+### Consul service discovery
+
+JuiceFS supports Consul as a registration center for metrics API discovery. Use the `--consul` flag when mounting:
+
+```bash
+juicefs mount --consul 1.2.3.4:8500 redis://127.0.0.1:6379/1 /mnt/jfs
+```
+
+Each mount registers as a service named `juicefs` with ID format `<IP>:<mount-point>`. Add a `consul_sd_config` block to `prometheus.yml` with `services: [juicefs]` to auto-discover all mount points.

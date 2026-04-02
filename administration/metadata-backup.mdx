@@ -1,0 +1,236 @@
+---
+title: "Metadata Backup & Restore"
+description: "Export JuiceFS metadata to JSON or binary format, restore it, and migrate between metadata engines."
+---
+
+JuiceFS supports multiple metadata engines, each with its own internal data format. The `juicefs dump` command exports metadata in a portable format, and `juicefs load` imports it into any compatible metadata engine. This mechanism serves three purposes: backup, cross-engine migration, and inspection.
+
+<Note>
+  Support for automatic metadata backup was added in **v1.0.0**. Binary format backup was added in **v1.3.0**.
+</Note>
+
+## Backup formats
+
+JuiceFS supports two export formats:
+
+| Format | Description | Size | Memory | Use case |
+|---|---|---|---|---|
+| JSON | Human-readable directory tree | Larger | Higher | Small/medium file systems, troubleshooting |
+| Binary | Compact, flat structure | ~1/3 of JSON | Under 1 GiB for 100M files | Large-scale export, migration |
+
+## Manual backup with `juicefs dump`
+
+Export metadata to a JSON file:
+
+```bash
+juicefs dump redis://192.168.1.6:6379 meta-dump.json
+```
+
+Export metadata to a binary file:
+
+```bash
+juicefs dump redis://192.168.1.6:6379 meta-dump.bin --binary
+```
+
+If the output filename ends in `.gz`, the data is automatically compressed with Gzip:
+
+```bash
+juicefs dump redis://192.168.1.6:6379 meta-dump.json.gz
+```
+
+Files ending in `.zstd` use Zstandard compression (v1.3.0+).
+
+<Warning>
+  `juicefs dump` does not provide snapshot consistency. If files are modified during the export, the backup will contain metadata from different points in time. For applications that require strict consistency (such as databases), suspend all writes before exporting.
+</Warning>
+
+<Warning>
+  For large-scale file systems, running `dump` directly against an online production database can affect system reliability. Test the impact before scheduling on busy systems.
+</Warning>
+
+### Dump flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--binary` | | Export in binary format instead of JSON |
+| `--subdir` | | Export only a specific subdirectory |
+| `--keep-secret-key` | | Include object storage credentials in the export (omitted by default for security) |
+| `--threads` | `10` | Number of parallel threads |
+| `--fast` | | Load all metadata into memory before exporting (JSON + DB/KV engines only) |
+| `--skip-trash` | | Exclude files in the trash from the export |
+
+### Export a subdirectory
+
+To export only part of the file system:
+
+```bash
+juicefs dump redis://192.168.1.6:6379 meta-dump.json --subdir /path/in/juicefs
+```
+
+This is useful for inspecting metadata in a specific directory using tools like `jq`.
+
+## Automatic backup
+
+Starting with v1.0.0, JuiceFS clients automatically back up metadata to object storage every hour. This applies to all access methods: `mount`, S3 Gateway, and Hadoop Java SDK.
+
+Backups are stored in the `meta/` directory of the object storage bucket. This directory is separate from data storage and is not visible through the mount point.
+
+### Changing the backup interval
+
+Customize the backup frequency with `--backup-meta` when mounting:
+
+```bash
+juicefs mount -d --backup-meta 8h redis://127.0.0.1:6379/1 /mnt/jfs
+```
+
+The `--backup-meta` value supports hours (`h`), minutes (`m`), and seconds (`s`):
+
+- `1h` — every hour
+- `30m` — every 30 minutes
+- `1h30m50s` — every 1 hour, 30 minutes, and 50 seconds
+
+<Note>
+  When the number of files exceeds 1 million and the backup interval is 1 hour, JuiceFS automatically skips the backup and logs a warning. Increase the backup interval to re-enable automatic backups. As a reference, backing up metadata for 1 million files in Redis takes about 1 minute and uses approximately 1 GB of memory.
+</Note>
+
+<Note>
+  Automatic metadata backup is disabled when the file system is mounted with `--read-only`.
+</Note>
+
+### Multi-client coordination
+
+When multiple clients share the same file system, JuiceFS uses a global timestamp to ensure only one client performs a backup at a time. If clients have different `--backup-meta` intervals, the shortest interval takes effect.
+
+### Backup retention policy
+
+JuiceFS automatically prunes old backups according to this schedule:
+
+- All backups from the last 2 days are kept.
+- For backups between 2 days and 2 weeks old, one backup per day is kept.
+- For backups between 2 weeks and 2 months old, one backup per week is kept.
+- For backups older than 2 months, one backup per month is kept.
+
+## Restore with `juicefs load`
+
+Use `juicefs load` to import a dump file into an empty database.
+
+Restore a JSON dump:
+
+```bash
+juicefs load redis://192.168.1.6:6379 meta-dump.json
+```
+
+Restore a binary dump:
+
+```bash
+juicefs load redis://192.168.1.6:6379 meta-dump.bin --binary
+```
+
+After importing, JuiceFS recalculates file system statistics (used space, inode counters) and produces a globally consistent metadata state.
+
+<Warning>
+  Object storage credentials are excluded from dumps by default. After restoring, reconfigure credentials using `juicefs config`:
+
+  ```bash
+  juicefs config --secret-key xxxxx redis://192.168.1.6:6379
+  ```
+</Warning>
+
+## Migrate between metadata engines
+
+The dump format is engine-agnostic, so you can use it to migrate from one metadata engine to another.
+
+<Steps>
+  <Step title="Export from the source engine">
+    ```bash
+    juicefs dump redis://192.168.1.6:6379 meta-dump.json
+    ```
+  </Step>
+  <Step title="Import into the target engine">
+    ```bash
+    juicefs load mysql://user:password@(192.168.1.6:3306)/juicefs meta-dump.json
+    ```
+  </Step>
+  <Step title="Reconfigure object storage credentials">
+    ```bash
+    juicefs config --secret-key xxxxx mysql://user:password@(192.168.1.6:3306)/juicefs
+    ```
+  </Step>
+</Steps>
+
+You can also pipe dump directly into load to avoid writing an intermediate file:
+
+```bash
+juicefs dump redis://192.168.1.6:6379 | juicefs load mysql://user:password@(192.168.1.6:3306)/juicefs
+```
+
+## Restore an encrypted file system
+
+For encrypted file systems, automatic backups are also encrypted. Restoring them requires the RSA private key and passphrase:
+
+```bash
+export JFS_RSA_PASSPHRASE=xxxxxx
+juicefs load \
+  --encrypt-rsa-key my-private.pem \
+  --encrypt-algo aes256gcm-rsa \
+  redis://192.168.1.6:6379/1 \
+  dump-2023-03-16-090750.json.gz
+```
+
+## Inspect binary backups
+
+Binary backups include inspection commands that do not require a metadata engine.
+
+View type statistics:
+
+```bash
+juicefs load meta-dump.bin --binary --stat
+```
+
+View segment offsets:
+
+```bash
+juicefs load meta-dump.bin --binary --stat --offset=-1
+```
+
+Inspect a specific segment by offset:
+
+```bash
+juicefs load meta-dump.bin --binary --stat --offset=123416309
+```
+
+Example output:
+
+```
+Backup Version: 1
+-----------------------
+Name      | Num
+-----------------------
+acl           | 0
+chunk      | 1111179
+counter    | 6
+delFile     | 0
+edge        | 1112124
+format      | 1
+…
+Segment: format
+Value: {
+  "Name": "test2",
+  "UUID": "15b92123-1395-40e4-a5aa-edb38918985a",
+  "Storage": "file",
+  "BlockSize": 4096,
+  "Compression": "none",
+  "TrashDays": 1,
+  "MetaVersion": 1
+}
+```
+
+## Complement with engine-native backups
+
+`juicefs dump` exports metadata in a portable format, but for production systems you should also use the native backup tool for your metadata engine:
+
+- **Redis**: [RDB snapshots and AOF persistence](https://redis.io/topics/persistence#backing-up-redis-data)
+- **MySQL / TiDB**: [`mysqldump`](https://dev.mysql.com/doc/mysql-backup-excerpt/5.7/en/mysqldump-sql-format.html)
+- **PostgreSQL**: `pg_dump`
+
+Use `juicefs dump` alongside these tools — not as a replacement.

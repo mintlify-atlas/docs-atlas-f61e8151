@@ -1,0 +1,153 @@
+---
+title: "POSIX Compatibility"
+description: "JuiceFS POSIX compliance results from pjdfstest and LTP, and a summary of supported and unsupported behaviors."
+---
+
+JuiceFS is designed to behave as a standard POSIX file system. Compatibility is validated continuously using two test suites: [pjdfstest](https://github.com/pjd/pjdfstest) and the [Linux Test Project (LTP)](https://github.com/linux-test-project/ltp).
+
+---
+
+## Pjdfstest results
+
+Pjdfstest exercises POSIX system calls including `open`, `read`, `write`, `chmod`, `chown`, `link`, `symlink`, `rename`, `mkdir`, `rmdir`, `truncate`, `stat`, and `unlink`.
+
+JuiceFS passes all 8,813 pjdfstest tests:
+
+```
+All tests successful.
+
+Test Summary Report
+-------------------
+/root/soft/pjdfstest/tests/chown/00.t   (Wstat: 0 Tests: 1323 Failed: 0)
+  TODO passed:   693, 697, 708-709, 714-715, 729, 733
+Files=235, Tests=8813, 233 wallclock secs ( 2.77 usr  0.38 sys +  2.57 cusr  3.93 csys =  9.65 CPU)
+Result: PASS
+```
+
+<Note>
+When running pjdfstest against JuiceFS, you must disable trash on the volume. The test suite deletes files directly without going through the trash mechanism. To disable trash, run:
+
+```bash
+juicefs config <meta-url> --trash-days 0
+```
+</Note>
+
+---
+
+## Supported POSIX features
+
+Beyond the operations covered by pjdfstest, JuiceFS supports the following:
+
+| Feature | Details |
+|---------|---------|
+| **Close-to-open consistency** | Once a file is written and closed, all subsequent opens and reads see the written data. Within the same mount point, all writes are immediately visible. |
+| **Atomic metadata operations** | `rename` and all other metadata operations are atomic, guaranteed by the transactional semantics of the underlying metadata engine (Redis, MySQL, TiKV, etc.). |
+| **Unlinked open files** | Files remain accessible through open file descriptors after being unlinked from the same mount point, matching POSIX semantics. |
+| **Mmap** | Memory-mapped I/O is supported and has been tested with the FSx test suite. |
+| **Fallocate with punch hole** | `fallocate` is supported including the `FALLOC_FL_PUNCH_HOLE` flag for sparse file support. |
+| **Extended attributes (xattr)** | Extended attributes are supported when the volume is mounted with `--enable-xattr`. |
+| **BSD flock** | `flock(2)` advisory locks are supported. |
+| **POSIX fcntl record locks** | Traditional POSIX record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`) are supported. |
+
+<Note>
+POSIX record locks come in two varieties: **traditional locks** (process-associated, `F_SETLK`) and **OFD locks** (open file description locks, `F_OFD_SETLK`). Due to constraints in the FUSE kernel module, JuiceFS currently supports only traditional record locks. See the [`fcntl(2)` man page](https://man7.org/linux/man-pages/man2/fcntl.2.html) for the distinction.
+</Note>
+
+---
+
+## LTP (Linux Test Project) results
+
+LTP is a joint project maintained by IBM, Cisco, Fujitsu, and others with the goal of validating Linux kernel and system library reliability and stability.
+
+JuiceFS passes the majority of LTP file system tests.
+
+### Test environment
+
+| Component | Value |
+|-----------|-------|
+| Host | Amazon EC2 c5d.xlarge (4 vCPU, 8 GiB RAM) |
+| OS | Ubuntu 20.04.1 LTS (kernel `5.4.0-1029-aws`) |
+| Object storage | Amazon S3 |
+| JuiceFS version | 0.17-dev (2021-09-16, commit `292f2b65`) |
+
+### Running the tests
+
+<Steps>
+
+<Step title="Download and install LTP">
+
+```bash
+tar -jvxf ltp-full-20210524.tar.bz2
+cd ltp-full-20210524
+./configure
+make all
+make install
+cd /opt/ltp
+```
+
+</Step>
+
+<Step title="Run the file system test suites">
+
+```bash
+./runltp -d /mnt/jfs \
+  -f fs_bind,fs_perms_simple,fsx,io,smoketest,fs-jfs,syscalls-jfs
+```
+
+The `fs-jfs` and `syscalls-jfs` variants have pressure tests and unrelated kernel-specific cases removed.
+
+</Step>
+
+</Steps>
+
+### Results
+
+```
+Testcase                  Result     Exit Value
+--------                  ------     ----------
+fcntl17                   FAIL       7
+fcntl17_64                FAIL       7
+getxattr05                CONF       32
+ioctl_loop05              FAIL       4
+ioctl_ns07                FAIL       1
+lseek11                   CONF       32
+open14                    CONF       32
+openat03                  CONF       32
+setxattr03                FAIL       6
+
+-----------------------------------------------
+Total Tests:          1270
+Total Skipped Tests:    4
+Total Failures:         5
+Kernel Version: 5.4.0-1029-aws
+Machine Architecture: x86_64
+```
+
+### Known limitations
+
+The table below explains every failure and skipped test:
+
+| Test | Status | Reason |
+|------|--------|--------|
+| `fcntl17`, `fcntl17_64` | FAIL | These tests expect the file system to automatically detect POSIX lock deadlocks. JuiceFS does not implement deadlock detection for distributed locks. |
+| `getxattr05` | CONF (skipped) | Requires extended ACL support. JuiceFS supports POSIX ACLs (enable with `--enable-acl` at format time) but ACL xattr queries in this test were not configured. |
+| `ioctl_loop05`, `ioctl_ns07`, `setxattr03` | FAIL | Require `ioctl` operations beyond `GETFLAGS`/`SETFLAGS`. Full ioctl support is not available in FUSE. |
+| `lseek11` | CONF (skipped) | Requires `lseek` to handle `SEEK_DATA` and `SEEK_HOLE` flags for sparse file navigation. JuiceFS uses a generic kernel function that does not support these flags. |
+| `open14`, `openat03` | CONF (skipped) | Require the `O_TMPFILE` flag for `open(2)`. This flag is not supported by FUSE and therefore not by JuiceFS. |
+
+<Note>
+A "CONF" (configuration skip) result means the kernel or file system does not support the feature being tested — the test is skipped rather than failed. "FAIL" means the test ran but the behavior did not match expectations.
+</Note>
+
+---
+
+## Summary
+
+JuiceFS passes all 8,813 pjdfstest tests and 1,261 of 1,270 LTP file system tests (4 skipped, 5 failed). The failures are all attributable to known FUSE limitations or unsupported kernel-specific features, not to JuiceFS-specific bugs:
+
+- Deadlock detection for distributed POSIX record locks is not implemented.
+- `ioctl` support is limited to `GETFLAGS`/`SETFLAGS`.
+- `SEEK_DATA`/`SEEK_HOLE` for `lseek` are not available via FUSE.
+- `O_TMPFILE` for `open` is a FUSE limitation.
+
+For the overwhelming majority of POSIX workloads — file I/O, directory operations, permissions, ownership, symbolic links, hard links, memory-mapped files, file locking, and extended attributes — JuiceFS behaves identically to a local POSIX file system.

@@ -1,0 +1,184 @@
+---
+title: "WebDAV Server"
+description: "Expose a JuiceFS file system over the WebDAV protocol for use with macOS Finder, Linux file managers, and any WebDAV-compatible client."
+---
+
+JuiceFS includes a built-in WebDAV server that exposes a JuiceFS file system over HTTP/HTTPS. WebDAV client support is built into macOS Finder, the file managers of many Linux distributions, and a wide range of file editing and synchronization tools — making it a convenient access method on platforms that do not support FUSE natively.
+
+## Prerequisites
+
+Create a JuiceFS file system before starting the WebDAV server. See [Getting Started](/getting-started/standalone) for instructions.
+
+## Start the server
+
+### Anonymous access
+
+For standalone or trusted intranet environments where authentication is not required:
+
+```bash
+juicefs webdav META-URL LISTENING-ADDRESS:PORT
+```
+
+Example with a SQLite metadata engine, listening on a local network IP:
+
+```bash
+sudo juicefs webdav sqlite3://myjfs.db 192.168.1.8:80
+```
+
+Access the server at `http://192.168.1.8` (port 80 is the default HTTP port, so no port number is needed in the URL). For any other port:
+
+```bash
+sudo juicefs webdav sqlite3://myjfs.db 192.168.1.8:9007
+# Access at: http://192.168.1.8:9007
+```
+
+<Tip>
+  When connecting to an anonymous WebDAV server from macOS Finder, do not use the "Guest" identity. Choose "Registered User", enter any username, leave the password blank, and connect.
+</Tip>
+
+### Authenticated access
+
+<Note>
+  Authentication requires JuiceFS v1.0.4 or later. Versions v1.0.3 and earlier do not support this feature.
+</Note>
+
+Set the `WEBDAV_USER` and `WEBDAV_PASSWORD` environment variables before starting the server:
+
+```bash
+export WEBDAV_USER=user
+export WEBDAV_PASSWORD=mypassword
+sudo juicefs webdav sqlite3://myjfs.db 192.168.1.8:80
+```
+
+## Enable HTTPS
+
+JuiceFS supports TLS for the WebDAV server using the `--cert-file` and `--key-file` flags. You can use a certificate from a trusted CA or generate a self-signed certificate with OpenSSL.
+
+### Generate a self-signed certificate
+
+<Steps>
+  <Step title="Generate the server private key">
+    ```bash
+    openssl genrsa -out client.key 4096
+    ```
+  </Step>
+  <Step title="Generate the Certificate Signing Request (CSR)">
+    ```bash
+    openssl req -new -key client.key -out client.csr
+    ```
+  </Step>
+  <Step title="Issue the self-signed certificate">
+    ```bash
+    openssl x509 -req -days 365 -in client.csr -signkey client.key -out client.crt
+    ```
+
+    This produces three files:
+    - `client.key` — server private key
+    - `client.csr` — certificate signing request
+    - `client.crt` — self-signed certificate
+  </Step>
+  <Step title="Start the WebDAV server with TLS">
+    ```bash
+    sudo juicefs webdav \
+       --cert-file ./client.crt \
+       --key-file ./client.key \
+       sqlite3://myjfs.db 192.168.1.8:443
+    ```
+
+    With HTTPS on port 443, access the server at `https://192.168.1.8`. For non-standard ports, specify the port explicitly:
+
+    ```bash
+    sudo juicefs webdav \
+       --cert-file ./client.crt \
+       --key-file ./client.key \
+       sqlite3://myjfs.db 192.168.1.8:9999
+    # Access at: https://192.168.1.8:9999
+    ```
+  </Step>
+</Steps>
+
+## Run in the background
+
+Use `--background` (or `-d`) to run the WebDAV server as a background daemon:
+
+```bash
+export WEBDAV_USER=user
+export WEBDAV_PASSWORD=mypassword
+juicefs webdav redis://localhost/1 0.0.0.0:9007 \
+  --background \
+  --log /var/log/juicefs-webdav.log
+```
+
+## Example: Redis metadata engine
+
+```bash
+export WEBDAV_USER=root
+export WEBDAV_PASSWORD=1234
+juicefs webdav redis://localhost localhost:9007
+```
+
+## Connect WebDAV clients
+
+<Tabs>
+  <Tab title="macOS Finder">
+    1. Open Finder and press **Command+K** (or choose **Go → Connect to Server**).
+    2. Enter the server URL, for example `http://192.168.1.8:9007`.
+    3. Choose **Registered User**, enter your username and password, then click **Connect**.
+  </Tab>
+  <Tab title="Linux (GNOME Files / Nautilus)">
+    1. Open Files (Nautilus) and press **Ctrl+L**.
+    2. Enter the server URL: `dav://192.168.1.8:9007` (or `davs://` for HTTPS).
+    3. Enter your credentials when prompted.
+  </Tab>
+  <Tab title="Command line (curl)">
+    ```bash
+    # List the root directory
+    curl -u user:mypassword http://192.168.1.8:9007/
+
+    # Upload a file
+    curl -u user:mypassword -T localfile.txt http://192.168.1.8:9007/remotefile.txt
+
+    # Download a file
+    curl -u user:mypassword -o localfile.txt http://192.168.1.8:9007/remotefile.txt
+    ```
+  </Tab>
+  <Tab title="rclone">
+    Configure an rclone WebDAV remote:
+
+    ```bash
+    rclone config
+    # Choose n for new remote
+    # Type: webdav
+    # URL: http://192.168.1.8:9007
+    # Vendor: other
+    # User: user
+    # Password: (enter your password)
+    ```
+
+    Then use rclone commands to copy and sync:
+
+    ```bash
+    rclone ls myjfs:
+    rclone copy /local/path myjfs:/remote/path
+    ```
+  </Tab>
+</Tabs>
+
+## Command flags reference
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--cert-file` | | TLS certificate file path for HTTPS. |
+| `--key-file` | | TLS private key file path for HTTPS. |
+| `--gzip` | `false` | Compress served files with gzip. |
+| `--disallowList` | `false` | Disallow directory listing. |
+| `--enable-proppatch` | `false` | Enable WebDAV `PROPPATCH` method support. |
+| `--log` | `juicefs-webdav.log` | Path for WebDAV log file. |
+| `--access-log` | | Path for JuiceFS access log. |
+| `--background` / `-d` | `false` | Run in background. |
+| `--threads` / `-p` | `50` | Number of threads for delete jobs (max 255). |
+| `--mountpoint` | `webdav` | Mount point name for the current volume (used for symlink resolution). |
+
+<Note>
+  Authentication credentials are read from the `WEBDAV_USER` and `WEBDAV_PASSWORD` environment variables at startup. There is no flag-based credential option.
+</Note>

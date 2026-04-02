@@ -1,0 +1,400 @@
+---
+title: "Hadoop Java SDK"
+description: "Use JuiceFS as an HDFS-compatible storage backend for Spark, Hive, Presto, Flink, and other Hadoop ecosystem components via the JuiceFS Hadoop Java SDK."
+---
+
+JuiceFS provides a [Hadoop-compatible File System](https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-common/filesystem/introduction.html) through its Hadoop Java SDK. Applications in the Hadoop ecosystem can use JuiceFS for storage without changing any code.
+
+## Requirements
+
+<CardGroup cols={2}>
+  <Card title="Hadoop compatibility" icon="server">
+    Compatible with Hadoop 2.x and 3.x, plus CDH, HDP, Amazon EMR, Alibaba Cloud EMR, Tencent Cloud EMR, and other distributions.
+  </Card>
+  <Card title="Memory" icon="microchip">
+    At least 1.2 GB of off-heap memory for compute tasks is recommended. The SDK may require up to 4 × `juicefs.memory-size` for read/write buffering.
+  </Card>
+  <Card title="User permissions" icon="user">
+    JuiceFS uses local User/UID and Group/GID mappings. In distributed environments, synchronize user/group mappings across all Hadoop nodes to avoid permission issues.
+  </Card>
+  <Card title="Java runtime" icon="coffee">
+    The SDK is compiled with JDK 8. For Java 17+, add `--add-exports=java.base/sun.nio.ch=ALL-UNNAMED` to JVM parameters.
+  </Card>
+</CardGroup>
+
+<Note>
+  You must create a JuiceFS file system before deploying the SDK. The metadata engine must be accessible from every node in the cluster.
+</Note>
+
+## Install the client
+
+<Tabs>
+  <Tab title="Pre-compiled JAR">
+    Download the pre-compiled JAR from the [JuiceFS releases page](https://github.com/juicedata/juicefs/releases). Look for the file named `juicefs-hadoop-X.Y.Z.jar` — this version bundles all third-party dependencies.
+  </Tab>
+  <Tab title="Compile from source (Linux/macOS)">
+    Compilation requires Go 1.20+, JDK 8+, Maven 3.3+, Git, make, and GCC 5.4+.
+
+    ```bash
+    git clone https://github.com/juicedata/juicefs.git
+    cd juicefs/sdk/java
+    make
+    ```
+
+    The compiled JAR is placed in `sdk/java/target/`:
+    - `juicefs-hadoop-X.Y.Z.jar` — includes third-party dependencies (recommended)
+    - `original-juicefs-hadoop-X.Y.Z.jar` — excludes third-party dependencies
+  </Tab>
+  <Tab title="Compile from source (Windows)">
+    Windows clients must be cross-compiled on Linux or macOS using [mingw-w64](https://www.mingw-w64.org).
+
+    ```bash
+    # On Ubuntu, install mingw-w64
+    sudo apt install mingw-w64
+
+    cd juicefs/sdk/java
+    make win
+    ```
+  </Tab>
+</Tabs>
+
+## Deploy the client
+
+<Steps>
+  <Step title="Place the JAR in the classpath">
+    Copy `juicefs-hadoop-X.Y.Z.jar` and `$JAVA_HOME/lib/tools.jar` to the classpath directory for each component. Use a fixed location and create symbolic links from each component's library directory.
+
+    **Community components:**
+
+    | Component | JAR path |
+    |-----------|----------|
+    | Hadoop | `${HADOOP_HOME}/share/hadoop/common/lib/` and `${HADOOP_HOME}/share/hadoop/mapreduce/lib/` |
+    | Spark | `${SPARK_HOME}/jars` |
+    | Presto | `${PRESTO_HOME}/plugin/hive-hadoop2` |
+    | Trino | `${TRINO_HOME}/plugin/hive` |
+    | Flink | `${FLINK_HOME}/lib` |
+    | StarRocks | `${StarRocks_HOME}/fe/lib/` and `${StarRocks_HOME}/be/lib/hadoop/common/lib` |
+
+    **Managed platforms:**
+
+    | Platform | JAR paths |
+    |----------|-----------|
+    | CDH | `/opt/cloudera/parcels/CDH/lib/hadoop/lib`, `/opt/cloudera/parcels/CDH/spark/jars`, `/var/lib/impala` |
+    | HDP | `/usr/hdp/current/hadoop-client/lib`, `/usr/hdp/current/hive-client/auxlib`, `/usr/hdp/current/spark2-client/jars` |
+    | Amazon EMR | `/usr/lib/hadoop/lib`, `/usr/lib/spark/jars`, `/usr/lib/hive/auxlib` |
+    | Alibaba Cloud EMR | `/opt/apps/ecm/service/hadoop/*/package/hadoop*/share/hadoop/common/lib` |
+    | Tencent Cloud EMR | `/usr/local/service/hadoop/share/hadoop/common/lib`, `/usr/local/service/spark/jars` |
+  </Step>
+  <Step title="Add JuiceFS configuration to core-site.xml">
+    Add the required properties to `core-site.xml` on every node. Replace `{HOST}`, `{PORT}`, and `{DB}` with your metadata engine values:
+
+    ```xml title="core-site.xml"
+    <property>
+      <name>fs.jfs.impl</name>
+      <value>io.juicefs.JuiceFileSystem</value>
+    </property>
+    <property>
+      <name>fs.AbstractFileSystem.jfs.impl</name>
+      <value>io.juicefs.JuiceFS</value>
+    </property>
+    <property>
+      <name>juicefs.meta</name>
+      <value>redis://{HOST}:{PORT}/{DB}</value>
+    </property>
+    <property>
+      <name>juicefs.cache-dir</name>
+      <value>/data*/jfs</value>
+    </property>
+    <property>
+      <name>juicefs.cache-size</name>
+      <value>1024</value>
+    </property>
+    <property>
+      <name>juicefs.access-log</name>
+      <value>/tmp/juicefs.access.log</value>
+    </property>
+    ```
+  </Step>
+  <Step title="Restart affected services">
+    Restart the following services after updating the configuration:
+
+    | Component | Services to restart |
+    |-----------|---------------------|
+    | Hive | HiveServer, Metastore |
+    | Spark | ThriftServer |
+    | Presto | Coordinator, Worker |
+    | Impala | Catalog Server, Daemon |
+    | HBase | Master, RegionServer |
+
+    HDFS, Hue, and ZooKeeper do not need to be restarted.
+  </Step>
+</Steps>
+
+## Configuration reference
+
+### Core configurations
+
+| Configuration | Default | Description |
+|---------------|---------|-------------|
+| `fs.jfs.impl` | `io.juicefs.JuiceFileSystem` | Storage implementation for the `jfs://` scheme. To use a different scheme (e.g., `cfs://`), change to `fs.cfs.impl`. |
+| `fs.AbstractFileSystem.jfs.impl` | `io.juicefs.JuiceFS` | AbstractFileSystem implementation for the `jfs://` scheme. |
+| `juicefs.meta` | | Metadata engine URL for the JuiceFS file system. |
+
+### Cache configurations
+
+| Configuration | Default | Description |
+|---------------|---------|-------------|
+| `juicefs.cache-dir` | `memory` | Local cache directory paths, colon-separated. Supports wildcards. Create directories manually with `0777` permissions. |
+| `juicefs.cache-size` | `100` | Maximum local cache size in MiB. |
+| `juicefs.cache-full-block` | `true` | Cache every read block. Set to `false` to cache only random/small reads. |
+| `juicefs.free-space` | `0.1` | Minimum free space ratio in the cache directory. |
+| `juicefs.open-cache` | `0` | Open file cache timeout in seconds. `0` disables the feature. |
+| `juicefs.attr-cache` | `0` | Attribute cache expiry in seconds. |
+| `juicefs.entry-cache` | `0` | File entry cache expiry in seconds. |
+| `juicefs.dir-entry-cache` | `0` | Directory entry cache expiry in seconds. |
+| `juicefs.discover-nodes-url` | | Node discovery API for consistent hashing. Accepts `yarn`, a Spark/Presto API URL, or `jfs://{VOLUME}/etc/nodes`. |
+
+### I/O configurations
+
+| Configuration | Default | Description |
+|---------------|---------|-------------|
+| `juicefs.max-uploads` | `20` | Maximum concurrent upload connections. |
+| `juicefs.max-downloads` | `200` | Maximum concurrent download connections. |
+| `juicefs.memory-size` | `300` | Total read/write buffer size in MiB. |
+| `juicefs.prefetch` | `1` | Number of blocks to prefetch in parallel. |
+| `juicefs.upload-limit` | `0` | Upload bandwidth limit in Mbps. `0` means unlimited. |
+| `juicefs.download-limit` | `0` | Download bandwidth limit in Mbps. `0` means unlimited. |
+| `juicefs.writeback` | `false` | Upload objects in the background. |
+
+### Other configurations
+
+| Configuration | Default | Description |
+|---------------|---------|-------------|
+| `juicefs.debug` | `false` | Enable debug logging. |
+| `juicefs.access-log` | | Access log path. Rotates automatically to keep at most 7 files. |
+| `juicefs.superuser` | `hdfs` | Super user name. |
+| `juicefs.supergroup` | `supergroup` | Super user group. |
+| `juicefs.users` | `null` | Path to a username/UID list file. Format: `<username>:<UID>` per line. |
+| `juicefs.groups` | `null` | Path to a group/GID/members list file. Format: `<group>:<GID>:<user1>,<user2>` per line. |
+| `juicefs.push-gateway` | | Prometheus Pushgateway address in `<host>:<port>` format. |
+| `juicefs.no-bgjob` | `false` | Disable background jobs (cleanup, backup). |
+| `juicefs.backup-meta` | `3600` | Metadata backup interval in seconds. `0` disables backup. |
+
+### Multiple file systems
+
+To use multiple JuiceFS file systems simultaneously, scope configuration keys by inserting the file system name:
+
+```xml
+<property>
+  <name>juicefs.jfs1.meta</name>
+  <value>redis://jfs1.host:port/1</value>
+</property>
+<property>
+  <name>juicefs.jfs2.meta</name>
+  <value>redis://jfs2.host:port/1</value>
+</property>
+```
+
+## Platform-specific notes
+
+### CDH 6
+
+In addition to `core-site.xml`, add the JAR to `mapreduce.application.classpath` through the YARN service interface:
+
+```bash
+$HADOOP_COMMON_HOME/lib/juicefs-hadoop.jar
+```
+
+### HDP
+
+Add to `mapreduce.application.classpath` through the MapReduce2 service interface (do not replace the variable):
+
+```bash
+/usr/hdp/${hdp.version}/hadoop/lib/juicefs-hadoop.jar
+```
+
+### Flink
+
+Add configuration to `conf/flink-conf.yaml`. You do not need to configure JuiceFS in the Hadoop environment if you only use it from Flink.
+
+### HBase
+
+JuiceFS works well for HFile storage but is not suitable for Write Ahead Log (WAL) because persisting to object storage is slower than writing to DataNode memory. Use a small HDFS cluster for WAL and store HFiles on JuiceFS.
+
+Configure `hbase-site.xml`:
+
+```xml title="hbase-site.xml"
+<property>
+  <name>hbase.rootdir</name>
+  <value>jfs://{vol_name}/hbase</value>
+</property>
+<property>
+  <name>hbase.wal.dir</name>
+  <value>hdfs://{ns}/hbase-wal</value>
+</property>
+```
+
+### Kafka Connect
+
+Add the JuiceFS SDK to the Kafka Connect classpath (e.g., `/usr/share/java/confluentinc-kafka-connect-hdfs/lib`), then configure the sink connector:
+
+```ini
+hadoop.conf.dir=/path/to/hadoop-conf
+store.url=jfs://path/to/store
+```
+
+## Verify the deployment
+
+<Tabs>
+  <Tab title="Hadoop CLI">
+    ```bash
+    hadoop fs -ls jfs://{JFS_NAME}/
+    ```
+
+    Replace `{JFS_NAME}` with the volume name used when formatting the file system.
+  </Tab>
+  <Tab title="Hive">
+    ```sql
+    CREATE TABLE IF NOT EXISTS person
+    (
+      name STRING,
+      age INT
+    ) LOCATION 'jfs://{JFS_NAME}/tmp/person';
+    ```
+  </Tab>
+  <Tab title="Java/Scala project">
+    Add the dependency to your build file:
+
+    ```xml title="pom.xml (Maven)"
+    <dependency>
+        <groupId>org.apache.hadoop</groupId>
+        <artifactId>hadoop-common</artifactId>
+        <version>{HADOOP_VERSION}</version>
+        <scope>provided</scope>
+    </dependency>
+    <dependency>
+        <groupId>io.juicefs</groupId>
+        <artifactId>juicefs-hadoop</artifactId>
+        <version>{JUICEFS_HADOOP_VERSION}</version>
+        <scope>provided</scope>
+    </dependency>
+    ```
+
+    Then verify with a simple listing:
+
+    ```java
+    import org.apache.hadoop.conf.Configuration;
+    import org.apache.hadoop.fs.FileStatus;
+    import org.apache.hadoop.fs.FileSystem;
+    import org.apache.hadoop.fs.Path;
+
+    public class JuiceFSDemo {
+        public static void main(String[] args) throws Exception {
+            Configuration conf = new Configuration();
+            conf.set("fs.jfs.impl", "io.juicefs.JuiceFileSystem");
+            conf.set("juicefs.meta", "redis://127.0.0.1:6379/0");
+            Path p = new Path("jfs://{JFS_NAME}/");
+            FileSystem jfs = p.getFileSystem(conf);
+            FileStatus[] fileStatuses = jfs.listStatus(p);
+            for (FileStatus status : fileStatuses) {
+                System.out.println(status.getPath());
+            }
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Benchmarking
+
+Use the built-in stress testing tool to measure performance of your deployed environment.
+
+### Local benchmark
+
+**Metadata:**
+
+```bash
+# Create 10,000 empty files
+hadoop jar juicefs-hadoop.jar nnbench create -files 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/NNBench -local
+
+# Open 10,000 files
+hadoop jar juicefs-hadoop.jar nnbench open -files 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/NNBench -local
+
+# Rename 10,000 files
+hadoop jar juicefs-hadoop.jar nnbench rename -files 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/NNBench -local
+
+# Delete 10,000 files
+hadoop jar juicefs-hadoop.jar nnbench delete -files 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/NNBench -local
+```
+
+Reference results:
+
+| Operation | TPS  | Latency (ms) |
+|-----------|------|--------------|
+| create    | 644  | 1.55         |
+| open      | 3467 | 0.29         |
+| rename    | 483  | 2.07         |
+| delete    | 506  | 1.97         |
+
+**I/O performance:**
+
+```bash
+# Sequential write (20,000 MB)
+hadoop jar juicefs-hadoop.jar dfsio -write -size 20000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/DFSIO -local
+
+# Sequential read (20,000 MB)
+hadoop jar juicefs-hadoop.jar dfsio -read -size 20000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/DFSIO -local
+```
+
+Reference results:
+
+| Operation | Throughput (MB/s) |
+|-----------|-------------------|
+| write     | 647               |
+| read      | 111               |
+
+### Distributed benchmark
+
+Run MapReduce tasks to test metadata and I/O performance across the cluster:
+
+```bash
+# Distributed metadata: create 100,000 files across 10 map tasks
+hadoop jar juicefs-hadoop.jar nnbench create -maps 10 -threads 10 -files 1000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/NNBench
+
+# Distributed I/O: sequential write, 10 tasks × 10,000 MB
+hadoop jar juicefs-hadoop.jar dfsio -write -maps 10 -size 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/DFSIO
+
+# Distributed I/O: sequential read
+hadoop jar juicefs-hadoop.jar dfsio -read -maps 10 -size 10000 -baseDir jfs://{JFS_NAME}/tmp/benchmarks/DFSIO
+```
+
+## Apache Ranger integration
+
+JuiceFS supports path-based permission control through Apache Ranger's HDFS module (available since v1.3). Only supported with the Hadoop Java SDK.
+
+Enable Ranger when formatting or reconfiguring the file system:
+
+```bash
+# Enable Ranger at format time
+juicefs format META-URL NAME --ranger-rest-url http://localhost:6080 --ranger-service jfs
+
+# Enable Ranger on an existing file system
+juicefs config META-URL --ranger-rest-url http://localhost:6080 --ranger-service jfs
+
+# Disable Ranger
+juicefs config META-URL --ranger-rest-url "" --ranger-service ""
+```
+
+<Note>
+  Ranger integration has been tested with Ranger 2.3 and 2.4. Only authentication is supported; Ranger Audit is currently disabled.
+</Note>
+
+## FAQ
+
+**`Class io.juicefs.JuiceFileSystem not found`**
+
+The JAR file was not loaded. Verify with `lsof -p {pid} | grep juicefs`. Check that the JAR is in the correct classpath directory and that the running user has read permissions. Some distributions also require adding the JAR path to `mapreduce.application.classpath` in `mapred-site.xml`.
+
+**`No FilesSystem for scheme: jfs`**
+
+JuiceFS is not configured correctly. Verify that `fs.jfs.impl` and `fs.AbstractFileSystem.jfs.impl` are present in `core-site.xml` on the affected node.

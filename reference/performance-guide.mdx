@@ -1,0 +1,305 @@
+---
+title: "Performance Evaluation Guide"
+description: "How to properly evaluate JuiceFS performance, understand performance factors, tune caching, and use juicefs bench and juicefs objbench."
+---
+
+Before starting performance testing, write down a clear description of your usage scenario. The clearer it is, the easier it will be to prepare a suitable test plan and identify the right performance indicators.
+
+## Define your scenario
+
+Answer these questions before testing:
+
+1. **What application is this for?** For example, Apache Spark, PyTorch, or a custom service.
+2. **What resources does the application need?** CPU, memory, network, and node count.
+3. **What is the data size?** Number of files and total volume.
+4. **What are the access patterns?** Large or small files, sequential or random reads/writes.
+5. **What are your performance requirements?** Throughput (MB/s), QPS, or operation latency targets.
+
+<Tip>
+  Make the usage scenario description and the corresponding test methods, data, and results complete by the end of a full test — even if some details only become clear during testing.
+</Tip>
+
+## Quick start with `juicefs bench`
+
+If you do not yet have detailed requirements, `juicefs bench` gives you core performance indicators with a single command.
+
+### Test environment (example)
+
+- Host: Amazon EC2 c5.xlarge
+- OS: Ubuntu 20.04.1 LTS (Kernel 5.4.0-1029-aws)
+- Metadata engine: Redis 6.2.3 (storage on system disk)
+- Object storage: Amazon S3
+- JuiceFS version: 0.17-dev
+
+### Running the benchmark
+
+Assuming JuiceFS is mounted at `/mnt/jfs`, run:
+
+```bash
+juicefs bench /mnt/jfs -p 4
+```
+
+Set `-p` to the number of CPU cores on your machine for the most representative results.
+
+Results are presented in a table and color-coded:
+- **Green**: performance is healthy
+- **Yellow**: borderline — check configuration
+- **Red**: likely a configuration issue — investigate before proceeding
+
+### What `juicefs bench` measures
+
+The benchmark runs these steps sequentially (N = concurrency from `-p`):
+
+1. N concurrent writes, each writing a **1 GiB file** with 1 MiB I/O size
+2. N concurrent reads from the 1 GiB files just written
+3. N concurrent writes of **100 × 128 KiB small files**
+4. N concurrent reads from the small files
+5. N concurrent `stat` operations on the small files
+6. Clean up the temporary directory
+
+### Understanding the results
+
+| Metric | What it tells you |
+|---|---|
+| Write big files (MiB/s) | Sequential write throughput — limited by network and object storage upload speed |
+| Read big files (MiB/s) | Sequential read throughput — limited by network and object storage download speed |
+| Write small files (files/s) | Small file creation rate — limited by object storage API latency (typically 10–30 ms per call) |
+| Read small files (files/s) | Small file read rate — improves significantly once data is cached |
+| Stat files (files/s) | Metadata read throughput — determined almost entirely by the metadata engine |
+| FUSE operation (ms/op) | FUSE layer overhead |
+| Update meta (ms/op) | Metadata write latency — 1–2 round trips to the metadata engine |
+
+<Note>
+  JuiceFS small file write performance is lower than large file write because each file must be persisted to object storage, and there is a fixed overhead of 10–30 ms per object storage API call. This is expected behavior, not a bug.
+</Note>
+
+## `juicefs objbench` — object storage benchmarking
+
+Use `juicefs objbench` to evaluate your object storage backend in isolation before measuring the full JuiceFS stack.
+
+```bash
+juicefs objbench \
+    --storage s3 \
+    --access-key myAccessKey \
+    --secret-key mySecretKey \
+    https://mybucket.s3.us-east-2.amazonaws.com
+```
+
+### Functional test cases
+
+`objbench` first verifies that your object storage supports all required features:
+
+1. Create bucket
+2. Upload an object
+3. Download an object
+4. Download a non-existent object (error handling)
+5. Get partial object content
+6. Get object metadata
+7. Delete an object
+8. Delete a non-existent object (error handling)
+9. List objects
+10. Upload a large object
+11. Upload an empty object
+12. Multipart upload
+13. Change owner/group (requires root)
+14. Change permission
+15. Change mtime
+
+A result of `not support` means that feature is unavailable on the tested storage — JuiceFS will work around it where possible.
+
+### Performance test flow
+
+After functional tests, `objbench` measures performance:
+
+1. Upload `--small-objects` objects of `--small-object-size` with `--threads` concurrency
+2. Download and verify the small objects
+3. Upload one large object (`--big-object-size`) split into `--block-size` chunks with `--threads` concurrency
+4. Download and verify the large object, then clean up
+5. List all objects 100 times with `--threads` concurrency
+6. Get metadata for all small objects
+7. Change mtime on all small objects
+8. Change permissions on all small objects
+9. Change owner/group on all small objects (requires root)
+10. Delete all small objects
+
+## Performance observation tools
+
+Use these two tools during and after testing to understand what JuiceFS is doing internally.
+
+### `juicefs stats`
+
+`juicefs stats` shows real-time performance metrics, similar to `dstat` on Linux. Run it in a second terminal while a benchmark is in progress:
+
+```bash
+juicefs stats /mnt/jfs --verbosity 1
+```
+
+This displays live counters for I/O throughput, metadata operations, cache hit rates, and more. Combine it with `juicefs bench` to see exactly how each benchmark phase affects the internal metrics.
+
+### `juicefs profile`
+
+`juicefs profile` replays JuiceFS access logs to produce a summary of all requests, their counts, and latencies. To capture a log while a benchmark runs:
+
+```bash
+# In one terminal, capture the access log while bench runs
+cat /mnt/jfs/.accesslog > juicefs.accesslog
+```
+
+Press `Ctrl+C` to stop capturing, then replay the log:
+
+```bash
+juicefs profile juicefs.accesslog --interval 0
+```
+
+Setting `--interval 0` quickly replays the entire log and produces summary statistics. For example, after a `juicefs bench -p 4` run you should see:
+
+- **404** `create`, `open`, and `unlink` requests — one set per file `(1 large + 100 small) × 4`
+- **808** `flush` requests — one on every file close
+- **~33168** `write`/`read` requests — each 1 MiB application I/O is split into 8 × 128 KiB FUSE requests
+
+The average `write` latency will appear very low (~45 μs) because JuiceFS writes to a memory buffer first and only calls `flush` (which uploads to object storage) when a file is closed.
+
+## fio standalone testing
+
+After `juicefs bench` confirms your environment is healthy, use `fio` for more detailed throughput testing.
+
+### Sequential and random I/O
+
+<CodeGroup>
+
+```bash sequential write
+fio --name=jfs-test --directory=/mnt/jfs \
+    --ioengine=libaio --rw=write \
+    --bs=1m --size=1g --numjobs=4 \
+    --direct=1 --group_reporting
+```
+
+```bash sequential read
+fio --name=jfs-test --directory=/mnt/jfs \
+    --ioengine=libaio --rw=read \
+    --bs=1m --size=1g --numjobs=4 \
+    --direct=1 --group_reporting
+```
+
+```bash random write
+fio --name=jfs-test --directory=/mnt/jfs \
+    --ioengine=libaio --rw=randwrite \
+    --bs=1m --size=1g --numjobs=4 \
+    --direct=1 --group_reporting
+```
+
+```bash random read
+fio --name=jfs-test --directory=/mnt/jfs \
+    --ioengine=libaio --rw=randread \
+    --bs=1m --size=1g --numjobs=4 \
+    --direct=1 --group_reporting
+```
+
+</CodeGroup>
+
+**Example results (EC2 c5.xlarge, Amazon S3, Redis):**
+
+| Test | Bandwidth |
+|---|---|
+| Sequential write | 703 MiB/s |
+| Sequential read | 817 MiB/s |
+| Random write | 285 MiB/s |
+| Random read | 93.6 MiB/s |
+
+### vdbench for multi-node testing
+
+vdbench supports distributed testing across multiple nodes and is well suited for evaluating JuiceFS in a cluster.
+
+**Install vdbench on all nodes at the same path:**
+
+```bash
+# Download from https://www.oracle.com/downloads/server-storage/vdbench-downloads.html
+apt-get install openjdk-8-jre
+./vdbench -t   # verify installation
+```
+
+**Example configuration file for three nodes (small file read test):**
+
+```bash
+hd=default,vdbench=/root/vdbench50406,user=root
+hd=h0,system=node0
+hd=h1,system=node1
+hd=h2,system=node2
+
+fsd=fsd1,anchor=/mnt/jfs/vdbench,depth=1,width=100,files=3000,size=128k,shared=yes
+
+fwd=default,fsd=fsd1,operation=read,xfersize=128k,fileio=random,fileselect=random,threads=4
+fwd=fwd1,host=h0
+fwd=fwd2,host=h1
+fwd=fwd3,host=h2
+
+rd=rd1,fwd=fwd*,fwdrate=max,format=yes,elapsed=300,interval=1
+```
+
+This creates 300,000 × 128 KiB files across 100 directories and measures random file read throughput. Example results:
+
+```
+FILE_CREATES    Files created:              300,000    498/sec
+READ_OPENS      Files opened for read:      188,317    627/sec
+```
+
+**Large file sequential test profile:**
+
+```bash
+fsd=fsd1,anchor=/mnt/jfs/local-big,depth=1,width=1,files=4,size=1g,openflags=o_direct
+
+fwd=fwd1,fsd=fsd1,operation=write,xfersize=1m,fileio=sequential,fileselect=sequential,threads=4
+fwd=fwd2,fsd=fsd1,operation=read,xfersize=1m,fileio=sequential,fileselect=sequential,threads=4
+
+rd=rd1,fwd=fwd1,fwdrate=max,format=restart,elapsed=120,interval=1
+rd=rd2,fwd=fwd2,fwdrate=max,format=restart,elapsed=120,interval=1
+```
+
+**Small file random test profile (read, write, and mixed 70/30):**
+
+```bash
+fsd=fsd1,anchor=/mnt/jfs/local-small,depth=1,width=20,files=2000,size=128k,openflags=o_direct
+
+fwd=fwd1,fsd=fsd1,operation=write,xfersize=128k,fileio=random,fileselect=random,threads=4
+fwd=fwd2,fsd=fsd1,operation=read,xfersize=128k,fileio=random,fileselect=random,threads=4
+fwd=fwd3,fsd=fsd1,rdpct=70,xfersize=128k,fileio=random,fileselect=random,threads=4
+
+rd=rd1,fwd=fwd1,fwdrate=max,format=restart,elapsed=120,interval=1
+rd=rd2,fwd=fwd2,fwdrate=max,format=restart,elapsed=120,interval=1
+rd=rd3,fwd=fwd3,fwdrate=max,format=restart,elapsed=120,interval=1
+```
+
+## Understanding performance factors
+
+### Metadata latency
+
+Metadata latency in JuiceFS is determined by **1 round trip** (read) or **2 round trips** (write) between the client and the metadata engine, typically 1–3 ms per operation. Redis consistently delivers the lowest metadata latency. MySQL costs roughly 2–4× more than Redis; TiKV is similar to MySQL; etcd costs about 1.5× more than TiKV.
+
+### Object storage latency
+
+The latency to read the first byte from a file is determined by the object storage backend — typically 20–100 ms. This is the dominant factor for workloads with many small files.
+
+### Caching
+
+JuiceFS has multiple layers of cache. Once warmed up, latency and throughput can approach local file system performance (with FUSE overhead). For workloads that benefit from caching:
+
+- Use `--cache-size` to allocate more local disk cache
+- Use `--writeback` when writing many small files — this writes to the local cache first and uploads to object storage asynchronously
+- Disable compression with `--compress none` if you need better random read performance
+
+### Chunk and block size
+
+JuiceFS splits files into **chunks** (default 64 MiB) and uploads each chunk as one or more **blocks** (default 4 MiB) to object storage. Larger blocks improve sequential throughput at the cost of higher read amplification for random I/O. For workloads that are primarily sequential, the defaults are usually optimal.
+
+### Choosing a metadata engine
+
+| Workload | Recommendation |
+|---|---|
+| High-performance / latency-sensitive | Redis with `appendfsync everysec` |
+| Relational DB already in stack | MySQL or PostgreSQL |
+| Distributed / multi-region HA | TiKV |
+| Maximum durability | Redis with `appendfsync always` |
+
+<Warning>
+  Redis with `appendfsync everysec` can lose up to one second of metadata writes on a crash. Use `appendfsync always` if data durability is critical.
+</Warning>

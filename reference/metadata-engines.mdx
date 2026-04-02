@@ -1,0 +1,719 @@
+---
+title: "Metadata engines"
+description: "JuiceFS supports a wide range of databases as metadata engines, including Redis, MySQL, PostgreSQL, TiKV, SQLite, BadgerDB, etcd, and FoundationDB. Learn how to configure each one."
+keywords: ["metadata engine", "redis", "mysql", "postgresql", "tikv", "sqlite", "badgerdb", "etcd", "foundationdb", "keydb"]
+---
+
+JuiceFS separates data and metadata into independent layers. Object storage holds the actual file data, while a dedicated **metadata engine** — any supported database — stores all file system structure: inodes, directory trees, chunk references, extended attributes, and more.
+
+Choosing the right metadata engine is one of the most important decisions when deploying JuiceFS. It directly affects performance, availability, and operational complexity.
+
+<CardGroup cols={2}>
+  <Card title="Key-value stores" icon="database">
+    Redis, KeyDB — fastest option, data lives in RAM, ~300 bytes/file.
+  </Card>
+  <Card title="Distributed KV" icon="server">
+    TiKV, etcd, FoundationDB — horizontally scalable, strong consistency.
+  </Card>
+  <Card title="Relational databases" icon="table">
+    MySQL, MariaDB, PostgreSQL — familiar operations tooling, ~600 bytes/file.
+  </Card>
+  <Card title="Embedded" icon="hard-drive">
+    SQLite, BadgerDB — single-node use, no external server required.
+  </Card>
+</CardGroup>
+
+## Storage usage
+
+The metadata storage footprint depends on file name length, file type, and extended attributes. As a rough guide:
+
+- **Key-value databases** (Redis, TiKV): ~300 bytes per file
+- **Relational databases** (MySQL, PostgreSQL, SQLite): ~600 bytes per file
+
+These estimates apply to small files without extended attributes and with short names (under 50 bytes). Files larger than 64 MB, frequently fragmented files, or files with many extended attributes require more space.
+
+<Note>
+When migrating between engine types, account for the storage ratio. For example, migrating from MySQL (30 GB used) to Redis requires at least 15 GB of Redis memory.
+</Note>
+
+## Securing credentials
+
+All engines that require a password support the `META_PASSWORD` environment variable, keeping credentials out of the command line and shell history:
+
+```shell
+export META_PASSWORD=mypassword
+```
+
+You can also point to a file containing the password:
+
+```shell
+export META_PASSWORD_FILE=/secret/mypassword.txt
+```
+
+---
+
+## Supported engines
+
+<Tabs>
+  <Tab title="Redis">
+
+### Redis
+
+Redis version 4.0 or higher is required. JuiceFS also supports Redis Cluster and Redis Sentinel.
+
+**Connection string formats**
+
+<Tabs>
+  <Tab title="TCP">
+
+```
+redis[s]://[<username>:<password>@]<host>[:<port>]/<db>
+```
+
+Use `rediss://` (with double `s`) when TLS is enabled.
+
+</Tab>
+  <Tab title="Unix socket">
+
+```
+unix://[<username>:<password>@]<socket-file-path>?db=<db>
+```
+
+</Tab>
+</Tabs>
+
+- Username was introduced in Redis 6.0. Omit it for older versions, but keep the leading `:` before the password: `redis://:<password>@<host>:6379/1`.
+- The default port is `6379` and can be omitted.
+- Redis supports up to 16 logical databases (0–15). Each JuiceFS file system must use a dedicated database; do not share with other applications.
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "redis://:mypassword@192.168.1.6:6379/1" \
+    myjfs
+```
+
+Using `META_PASSWORD` to avoid exposing the password in the command:
+
+```shell
+export META_PASSWORD=mypassword
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "redis://192.168.1.6:6379/1" \
+    myjfs
+```
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "redis://:mypassword@192.168.1.6:6379/1" /mnt/jfs
+```
+
+**TLS / mTLS**
+
+JuiceFS supports TLS server-side encryption and mTLS mutual authentication. Use the `rediss://` scheme and pass certificate paths as query parameters:
+
+```shell
+juicefs format --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "rediss://192.168.1.6:6379/1?tls-cert-file=/etc/certs/client.crt&tls-key-file=/etc/certs/client.key&tls-ca-cert-file=/etc/certs/ca.crt" \
+    myjfs
+```
+
+Supported TLS parameters:
+
+| Parameter | Description |
+|-----------|-------------|
+| `tls-cert-file` | Path to the client certificate |
+| `tls-key-file` | Path to the private key |
+| `tls-ca-cert-file` | Path to the CA certificate (optional; system CA used if omitted) |
+| `insecure-skip-verify` | Set to `true` to skip server certificate verification |
+
+<Warning>
+JuiceFS requires `maxmemory-policy noeviction` in Redis to protect metadata from eviction. JuiceFS will attempt to set this automatically on startup and emit a warning if it cannot.
+</Warning>
+
+**Redis Cluster**
+
+Redis Cluster is supported. Because JuiceFS uses transactions, all metadata for a single file system is routed to one Redis instance. When using Redis Cluster, the database number in the URL acts as a **key prefix** (using Redis hash tags) rather than selecting a database, since Redis Cluster only has database 0.
+
+```shell
+# Two different file systems sharing one Redis Cluster
+juicefs format redis://cluster:6379/1 volume1   # keys prefixed with {1}
+juicefs format redis://cluster:6379/2 volume2   # keys prefixed with {2}
+```
+
+Verify keys in a cluster:
+
+```shell
+redis-cli -c -h <host> -p 6379 keys '{1}*'
+```
+
+**Redis Sentinel**
+
+For Sentinel-managed high availability, refer to [Redis Best Practices](/administration/monitoring) for the connection string format.
+
+**When to choose Redis**
+
+- Highest performance metadata engine; sub-millisecond latency
+- Ideal for latency-sensitive workloads (AI training, HPC, CI/CD)
+- Requires sufficient RAM; estimate ~300 bytes per file
+- Use Redis Sentinel or Redis Cluster for production HA
+
+</Tab>
+  <Tab title="KeyDB">
+
+### KeyDB
+
+[KeyDB](https://keydb.dev) is an open-source fork of Redis that adds multi-threading, better memory utilization, and higher throughput. It also supports **Active Replication** (Active-Active mode).
+
+<Warning>
+Active Replication is asynchronous and may introduce consistency issues. Use with caution for metadata storage.
+</Warning>
+
+KeyDB uses the exact same connection string format and options as Redis. Refer to the [Redis](#redis) section for all configuration details, and substitute your KeyDB host.
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "redis://:mypassword@keydb-host:6379/1" \
+    myjfs
+```
+
+**When to choose KeyDB**
+
+- Drop-in Redis replacement when you need multi-threaded performance
+- Better CPU utilization on multi-core servers
+- Same operational familiarity as Redis
+
+</Tab>
+  <Tab title="MySQL / MariaDB">
+
+### MySQL / MariaDB
+
+[MySQL](https://www.mysql.com) is a popular relational database widely used for web applications. [MariaDB](https://mariadb.org) is a community-maintained fork with high MySQL compatibility and uses identical JuiceFS configuration. [OceanBase](https://en.oceanbase.com) (MySQL-compatible) is also supported.
+
+You must create the database manually before running `juicefs format`. JuiceFS will create its own tables inside the database.
+
+**Connection string formats**
+
+<Tabs>
+  <Tab title="TCP">
+
+```
+mysql://<username>[:<password>]@(<host>:3306)/<database-name>
+```
+
+</Tab>
+  <Tab title="Unix socket">
+
+```
+mysql://<username>[:<password>]@unix(<socket-file-path>)/<database-name>
+```
+
+</Tab>
+</Tabs>
+
+<Note>
+The parentheses `()` around the host and port are required. Special characters in passwords do not need URL encoding.
+</Note>
+
+**Sharing a database across multiple file systems**
+
+By default, one database can only hold one JuiceFS file system. To share a database, add a `table_prefix` query parameter:
+
+```
+mysql://user:mypassword@(192.168.1.6:3306)/juicefs?table_prefix=volume1
+```
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "mysql://user:mypassword@(192.168.1.6:3306)/juicefs" \
+    myjfs
+```
+
+Using `META_PASSWORD`:
+
+```shell
+export META_PASSWORD="mypassword"
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "mysql://user@(192.168.1.6:3306)/juicefs" \
+    myjfs
+```
+
+**TLS**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "mysql://user:mypassword@(192.168.1.6:3306)/juicefs?tls=true" \
+    myjfs
+```
+
+Use `tls=skip-verify` for self-signed certificates.
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "mysql://user:mypassword@(192.168.1.6:3306)/juicefs" /mnt/jfs
+```
+
+**When to choose MySQL / MariaDB**
+
+- Familiar tooling for teams already operating MySQL
+- Good choice when metadata and application data share the same database cluster
+- ~600 bytes per file; provision accordingly
+- Requires pre-creating the database before formatting
+
+</Tab>
+  <Tab title="PostgreSQL">
+
+### PostgreSQL
+
+[PostgreSQL](https://www.postgresql.org) is a powerful open-source relational database. CockroachDB and other PostgreSQL-compatible databases are also supported.
+
+You must create the database manually before running `juicefs format`.
+
+**Connection string formats**
+
+<Tabs>
+  <Tab title="TCP">
+
+```
+postgres://[username][:<password>]@<host>[:5432]/<database-name>[?parameters]
+```
+
+</Tab>
+  <Tab title="Unix socket">
+
+```
+postgres://[username][:<password>]@/<database-name>?host=<socket-directories-path>[&parameters]
+```
+
+</Tab>
+</Tabs>
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "postgres://user:mypassword@192.168.1.6:5432/juicefs" \
+    myjfs
+```
+
+Using `META_PASSWORD`:
+
+```shell
+export META_PASSWORD="mypassword"
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "postgres://user@192.168.1.6:5432/juicefs" \
+    myjfs
+```
+
+**Sharing a database across multiple file systems**
+
+```
+postgres://user:mypassword@192.168.1.6:5432/juicefs?table_prefix=volume1
+```
+
+**Schema configuration**
+
+JuiceFS uses the `public` schema by default. To use a different schema, set `search_path`:
+
+```
+postgres://user:mypassword@192.168.1.6:5432/juicefs?search_path=pguser1
+```
+
+<Note>
+Only a single schema is supported in `search_path`. If `public` is not the first hit in the server's `search_path`, you must explicitly set it here. Special characters in passwords must be URL-encoded (e.g., `|` becomes `%7C`).
+</Note>
+
+**TLS**
+
+JuiceFS connects with SSL by default. If you see `pq: SSL is not enabled on the server`, either enable SSL on PostgreSQL or disable it in the URL:
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "postgres://user@192.168.1.6:5432/juicefs?sslmode=disable" \
+    myjfs
+```
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "postgres://user:mypassword@192.168.1.6:5432/juicefs" /mnt/jfs
+```
+
+**When to choose PostgreSQL**
+
+- Teams with existing PostgreSQL expertise and infrastructure
+- Strong ACID guarantees for metadata operations
+- Compatible with CockroachDB for globally distributed deployments
+- ~600 bytes per file
+
+</Tab>
+  <Tab title="TiKV">
+
+### TiKV
+
+[TiKV](https://tikv.org) is a distributed transactional key-value store originally developed as the storage layer for TiDB, now a CNCF graduated project. It supports horizontal scaling across many nodes.
+
+<Note>
+Use a dedicated TiKV 5.0+ cluster for JuiceFS metadata. TiKV clusters used for data storage must not be shared with metadata storage, because JuiceFS uses different protocols for each (TxnKV for metadata, RawKV for objects).
+</Note>
+
+**Connection string format**
+
+```
+tikv://<pd_addr>[,<pd_addr>...]/<prefix>
+```
+
+The `prefix` is a user-defined string used to isolate multiple JuiceFS file systems or applications sharing the same TiKV cluster.
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "tikv://192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs" \
+    myjfs
+```
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "tikv://192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs" /mnt/jfs
+```
+
+**TLS**
+
+Add TLS parameters as query parameters to the metadata URL:
+
+| Parameter | Description |
+|-----------|-------------|
+| `ca` | CA root certificate path |
+| `cert` | Client certificate file path |
+| `key` | Private key file path |
+| `verify-cn` | Comma-separated list of CN values to verify |
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "tikv://192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs?ca=/path/to/ca.pem&cert=/path/to/tikv-server.pem&key=/path/to/tikv-server-key.pem&verify-cn=CN1,CN2" \
+    myjfs
+```
+
+**When to choose TiKV**
+
+- Need metadata to scale horizontally beyond a single node
+- Large deployments with billions of files
+- Already running a TiDB/TiKV cluster in your infrastructure
+- Production environments require at least three hosts for data replication
+
+</Tab>
+  <Tab title="etcd">
+
+### etcd
+
+[etcd](https://etcd.io) is a distributed key-value store known for high availability and strong consistency. It is widely used for cluster coordination and configuration storage.
+
+**Connection string format**
+
+```
+etcd://[user:password@]<addr>[,<addr>...]/<prefix>
+```
+
+The `prefix` distinguishes multiple file systems sharing one etcd cluster. User and password are required only when etcd has authentication enabled.
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "etcd://user:password@192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs" \
+    myjfs
+```
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "etcd://192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs" /mnt/jfs
+```
+
+<Note>
+When mounting to the background, use absolute paths for certificates.
+</Note>
+
+**TLS**
+
+Add TLS parameters as query parameters:
+
+| Parameter | Description |
+|-----------|-------------|
+| `cacert` | CA root certificate |
+| `cert` | Certificate file path |
+| `key` | Private key file path |
+| `server-name` | Server name for verification |
+| `insecure-skip-verify` | Set to `1` to skip verification |
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "etcd://192.168.1.6:2379,192.168.1.7:2379,192.168.1.8:2379/jfs?cert=/path/to/ca.pem&cacert=/path/to/etcd-server.pem&key=/path/to/etcd-key.pem&server-name=etcd" \
+    myjfs
+```
+
+**When to choose etcd**
+
+- Already using etcd for Kubernetes or other cluster infrastructure
+- Need strong consistency and fault tolerance
+- Smaller-scale deployments; etcd is not optimized for large object counts
+
+</Tab>
+  <Tab title="SQLite">
+
+### SQLite
+
+[SQLite](https://sqlite.org) is a single-file, serverless SQL database engine. No external server or setup is needed — JuiceFS creates the database file automatically on first use.
+
+**Create a file system**
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "sqlite3://my-jfs.db" \
+    myjfs
+```
+
+This creates `my-jfs.db` in the current directory. Keep this file safe — it contains all metadata for your file system.
+
+**Mount a file system**
+
+```shell
+juicefs mount -d "sqlite3://my-jfs.db" /mnt/jfs
+```
+
+Use an absolute path if the database is not in the current directory:
+
+```shell
+juicefs mount -d "sqlite3:///home/user/my-jfs.db" /mnt/jfs
+```
+
+You can pass driver-level [PRAGMA statements](https://www.sqlite.org/pragma.html) as query parameters:
+
+```shell
+juicefs format "sqlite3://my-jfs.db?cache=shared&_busy_timeout=5000" myjfs
+```
+
+<Warning>
+SQLite only supports single-process access. Only the host where the database file lives can access the file system. For multi-node access, use Redis, MySQL, or PostgreSQL instead.
+</Warning>
+
+**When to choose SQLite**
+
+- Local development and testing
+- Learning JuiceFS features without deploying an external database
+- Single-machine workloads that don't require sharing
+
+</Tab>
+  <Tab title="BadgerDB">
+
+### BadgerDB
+
+[BadgerDB](https://github.com/dgraph-io/badger) is an embedded, persistent, pure-Go key-value database. Like SQLite, it requires no external server — the database lives in a local directory.
+
+**Create a file system**
+
+No need to create the database directory in advance — JuiceFS creates it:
+
+```shell
+juicefs format badger://$HOME/badger-data myjfs
+```
+
+This creates a `badger-data` directory in the current user's home directory.
+
+**Mount a file system**
+
+```shell
+juicefs mount -d badger://$HOME/badger-data /mnt/jfs
+```
+
+<Warning>
+BadgerDB only allows single-process access. Before running `gc`, `fsck`, `dump`, or `load` commands, unmount the file system first.
+</Warning>
+
+**When to choose BadgerDB**
+
+- Local development or testing
+- Embedded use cases where no external process is acceptable
+- Single-node deployments that need a lightweight key-value store
+
+</Tab>
+  <Tab title="FoundationDB">
+
+### FoundationDB
+
+[FoundationDB](https://www.foundationdb.org) is a distributed database built for large-scale structured data, designed for high performance, scalability, and fault tolerance.
+
+<Note>
+FoundationDB support requires the FoundationDB client library and a custom JuiceFS build. It is not included in official release binaries.
+</Note>
+
+**Install the client library**
+
+<Tabs>
+  <Tab title="Debian and derivatives">
+
+```shell
+curl -O https://github.com/apple/foundationdb/releases/download/6.3.25/foundationdb-clients_6.3.25-1_amd64.deb
+sudo dpkg -i foundationdb-clients_6.3.25-1_amd64.deb
+```
+
+</Tab>
+  <Tab title="RHEL and derivatives">
+
+```shell
+curl -O https://github.com/apple/foundationdb/releases/download/6.3.25/foundationdb-clients-6.3.25-1.el7.x86_64.rpm
+sudo rpm -Uvh foundationdb-clients-6.3.25-1.el7.x86_64.rpm
+```
+
+</Tab>
+</Tabs>
+
+**Compile JuiceFS with FoundationDB support**
+
+```shell
+make juicefs.fdb
+```
+
+**Connection string format**
+
+```
+fdb://[config file address]?prefix=<prefix>
+```
+
+**Create a file system**
+
+```shell
+juicefs.fdb format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-1.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    "fdb:///etc/foundationdb/fdb.cluster?prefix=jfs" \
+    myjfs
+```
+
+**Mount a file system**
+
+```shell
+juicefs.fdb mount -d \
+    "fdb:///etc/foundationdb/fdb.cluster?prefix=jfs" \
+    /mnt/jfs
+```
+
+**TLS**
+
+FoundationDB TLS uses environment variables or command-line options:
+
+| Option / Env variable | Purpose |
+|------------------------|---------|
+| `tls_certificate_file` / `FDB_TLS_CERTIFICATE_FILE` | Path to local certificates |
+| `tls_key_file` / `FDB_TLS_KEY_FILE` | Path to private key |
+| `tls_ca_file` / `FDB_TLS_CA_FILE` | Path to CA certificates |
+| `tls_verify_peers` / `FDB_TLS_VERIFY_PEERS` | Peer certificate verification string |
+| `tls_password` / `FDB_TLS_PASSWORD` | Passcode for the private key |
+
+Generate a self-signed CA certificate:
+
+```shell
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout private.key -out cert.crt
+cat cert.crt private.key > fdb.pem
+```
+
+Set environment variables for client TLS:
+
+```shell
+export FDB_TLS_CERTIFICATE_FILE=/etc/foundationdb/fdb.pem
+export FDB_TLS_CA_FILE=/etc/foundationdb/cert.crt
+export FDB_TLS_KEY_FILE=/etc/foundationdb/private.key
+export FDB_TLS_VERIFY_PEERS=Check.Valid=0
+```
+
+**When to choose FoundationDB**
+
+- Very large-scale clusters requiring horizontal metadata scalability
+- Organizations already invested in the FoundationDB ecosystem
+- Requires custom compilation; not suitable for quick deployments
+
+</Tab>
+</Tabs>
+
+---
+
+## Comparison summary
+
+| Engine | Type | HA built-in | Approx. bytes/file | Best for |
+|--------|------|-------------|-------------------|----------|
+| Redis | Key-value (in-memory) | With Sentinel/Cluster | ~300 | Highest performance, latency-sensitive workloads |
+| KeyDB | Key-value (in-memory) | With Active Replication | ~300 | Multi-threaded Redis alternative |
+| TiKV | Distributed KV | Yes (Raft-based) | ~300 | Horizontal scale, large file counts |
+| etcd | Distributed KV | Yes (Raft-based) | ~300 | Existing etcd/Kubernetes infrastructure |
+| FoundationDB | Distributed KV | Yes | ~300 | Very large scale, custom builds |
+| MySQL / MariaDB | Relational | With replication/clustering | ~600 | Familiar SQL operations tooling |
+| PostgreSQL | Relational | With replication/clustering | ~600 | Strong ACID, CockroachDB compatibility |
+| SQLite | Embedded SQL | No | ~600 | Development and single-node testing |
+| BadgerDB | Embedded KV | No | ~300 | Embedded, no external server |

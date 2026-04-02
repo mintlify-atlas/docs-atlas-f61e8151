@@ -1,0 +1,269 @@
+---
+title: "Status Check & Maintenance"
+description: "Inspect file system status, check data consistency, collect garbage, and profile access patterns using JuiceFS CLI tools."
+---
+
+JuiceFS provides a set of CLI tools to inspect and maintain your file system. Use them to understand the operational state, detect consistency issues, reclaim leaked storage, and profile access patterns.
+
+<CardGroup cols={2}>
+  <Card title="juicefs status" icon="circle-info">
+    Show file system settings and active sessions.
+  </Card>
+  <Card title="juicefs info" icon="file-magnifying-glass">
+    Inspect metadata for a file or directory.
+  </Card>
+  <Card title="juicefs gc" icon="trash">
+    Scan for and delete leaked object storage blocks.
+  </Card>
+  <Card title="juicefs fsck" icon="shield-check">
+    Compare metadata against object storage for consistency.
+  </Card>
+  <Card title="juicefs compact" icon="compress">
+    Merge fragmented slices caused by overwrite operations.
+  </Card>
+  <Card title="juicefs profile" icon="chart-line">
+    Analyze access logs for performance insights.
+  </Card>
+</CardGroup>
+
+## `juicefs status`
+
+The `juicefs status` command shows basic information about a file system and lists all active sessions — including mount points, SDK accesses, S3 Gateway connections, and WebDAV connections.
+
+```bash
+juicefs status redis://xxx.cache.amazonaws.com:6379/1
+```
+
+Example output:
+
+```json
+{
+  "Setting": {
+    "Name": "myjfs",
+    "UUID": "6b0452fc-0502-404c-b163-c9ab577ec766",
+    "Storage": "s3",
+    "Bucket": "https://xxx.s3.amazonaws.com",
+    "AccessKey": "xxx",
+    "SecretKey": "removed",
+    "BlockSize": 4096,
+    "Compression": "none",
+    "TrashDays": 1,
+    "MetaVersion": 1
+  },
+  "Sessions": [
+    {
+      "Sid": 2,
+      "Heartbeat": "2021-08-23T16:47:59+08:00",
+      "Version": "1.0.0+2022-08-08.cf0c269",
+      "Hostname": "ubuntu-s-1vcpu-1gb-sgp1-01",
+      "MountPoint": "/home/herald/mnt",
+      "ProcessID": 2869146
+    }
+  ]
+}
+```
+
+To inspect a specific session by its `Sid`:
+
+```bash
+juicefs status --session 2 redis://xxx.cache.amazonaws.com:6379/1
+```
+
+This returns additional detail about the session, including:
+
+- **Sustained inodes**: Files that have been deleted but remain open, retained until closed.
+- **Flocks**: BSD lock information held by this session.
+- **Plocks**: POSIX lock information held by this session.
+
+<Note>Read-only sessions are not listed because they cannot register themselves in the metadata engine.</Note>
+
+**Flags:**
+
+| Flag | Alias | Description |
+|---|---|---|
+| `--session` | `-s` | Show detailed info for the session with this `Sid` |
+| `--more` | `-m` | Show additional statistics (may take longer) |
+
+## `juicefs info`
+
+The `juicefs info` command shows metadata for a file or directory, including the object storage path for each data block.
+
+### File metadata
+
+```bash
+juicefs info mnt/luggage-6255515.jpg
+```
+
+```
+mnt/luggage-6255515.jpg :
+  inode: 36
+  files: 1
+   dirs: 0
+ length: 789.02 KiB (807955 Bytes)
+   size: 792.00 KiB (811008 Bytes)
+   path: /luggage-6255515.jpg
+objects:
++------------+------------------------------+--------+--------+--------+
+| chunkIndex |          objectName          |  size  | offset | length |
++------------+------------------------------+--------+--------+--------+
+|          0 | myjfs/chunks/0/0/80_0_807955 | 807955 |      0 | 807955 |
++------------+------------------------------+--------+--------+--------+
+```
+
+### Directory metadata
+
+By default, `juicefs info` checks only one level deep:
+
+```bash
+juicefs info ./mnt
+```
+
+Use `--recursive` to traverse all subdirectories:
+
+```bash
+juicefs info -r ./mnt
+```
+
+### Lookup by inode
+
+From within a mount point, you can reverse-look up a file path and its data blocks using an inode number:
+
+```bash
+cd /mnt/jfs
+juicefs info -i 36
+```
+
+**Flags:**
+
+| Flag | Alias | Description |
+|---|---|---|
+| `--recursive` | `-r` | Recursively check all subdirectories |
+| `--inode` | `-i` | Look up metadata by inode number (must be run inside the mount point) |
+
+## `juicefs gc`
+
+The `juicefs gc` command scans object storage for blocks that have no corresponding metadata record ("object leaks") and can delete them. It also handles compaction of data fragments.
+
+<Note>Object leaks are rare. They can be caused by program bugs, unexpected failures in the metadata engine or object storage, power outages, or network disconnections.</Note>
+
+### Scan for leaked objects
+
+By default, `juicefs gc` only scans — it does not delete anything:
+
+```bash
+juicefs gc sqlite3://myjfs.db
+```
+
+```
+  Listed slices count: 92
+Scanned objects count: 91 / 91 [======================================]  done
+  Valid objects count: 91
+  Valid objects bytes: 7.67 MiB (8040969 Bytes)
+ Leaked objects count: 0
+ Leaked objects bytes: 0.00 b   (0 Bytes)
+Skipped objects count: 0
+Skipped objects bytes: 0.00 b   (0 Bytes)
+```
+
+### Delete leaked objects
+
+Add `--delete` to remove any leaked blocks found:
+
+```bash
+juicefs gc sqlite3://myjfs.db --delete
+```
+
+The client uses 10 concurrent threads by default. Adjust with `--threads` (`-p`):
+
+```bash
+juicefs gc sqlite3://myjfs.db --delete --threads 20
+```
+
+<Tip>Objects uploaded in the last hour are skipped by default to avoid mistaking in-progress uploads for leaks. Adjust this window with the `JFS_GC_SKIPPEDTIME` environment variable (in seconds). For example, `export JFS_GC_SKIPPEDTIME=7200` skips the last two hours.</Tip>
+
+<Note>`juicefs gc` scans all objects in object storage. On large file systems this has noticeable overhead.</Note>
+
+## `juicefs fsck`
+
+The `juicefs fsck` command performs a block-by-block comparison between metadata and object storage. It identifies cases where metadata records a block that does not exist in object storage, and verifies that file attribute information is intact.
+
+```bash
+juicefs fsck sqlite3://myjfs2.db
+```
+
+If a missing block is detected:
+
+```
+<ERROR>: can't find block 0/1/1063_0_2693747 for file /david-bruno-silva-Z19vToWBDIc-unsplash.jpg
+  Found blocks count: 68
+  Found blocks bytes: 34.24 MiB (35904042 Bytes)
+ Listed slices count: 65
+    Lost blocks count: 1
+    Lost blocks bytes: 2.57 MiB  (2693747 Bytes)
+FATAL: 1 objects are lost (2693747 bytes), 1 broken files:
+        INODE: PATH
+           57: /david-bruno-silva-Z19vToWBDIc-unsplash.jpg
+```
+
+<Tip>Even when `fsck` reports a missing block in object storage, the file may still be accessible at the mount point if the data block is present in the local cache. Check the cache directory (the path configured by `--cache-dir`) for the block path shown in the output (e.g., `0/1/1063_0_2693747`). If found, you can re-upload that block to recover the file without data loss.</Tip>
+
+## `juicefs compact`
+
+Introduced in v1.2, `juicefs compact` merges fragmented slices created by overwrite operations on a specific directory. Unlike `juicefs gc`, it targets a directory path (not the entire file system) and does not handle object leaks.
+
+```bash
+juicefs compact /mnt/jfs/foo
+```
+
+Increase concurrency with `--threads` (`-p`):
+
+```bash
+juicefs compact /mnt/jfs/foo -p 20
+```
+
+The default thread count is 10.
+
+## `juicefs profile`
+
+`juicefs profile` reads the `.accesslog` file from a JuiceFS mount point and renders real-time statistics for each file system operation.
+
+```bash
+juicefs profile /mnt/jfs
+```
+
+### Replay from a saved log
+
+Collect an access log first, then replay it to analyze a past incident:
+
+```bash
+# Capture access log
+cat /mnt/jfs/.accesslog > /tmp/juicefs.accesslog
+
+# Replay log for analysis
+juicefs profile -f /tmp/juicefs.accesslog
+```
+
+Press **Enter** to pause and resume replay. Use `--interval 0` to process the entire log immediately and display the final summary.
+
+### Filter by user or process
+
+```bash
+juicefs profile /tmp/juicefs.accesslog --uid 12345
+```
+
+### Access log format
+
+Each line of the access log contains:
+
+```
+2021.01.15 08:26:11.003330 [uid:0,gid:0,pid:4403] write (17669,8666,4993160): OK <0.000010>
+```
+
+| Field | Meaning |
+|---|---|
+| `2021.01.15 08:26:11.003330` | Timestamp |
+| `[uid:0,gid:0,pid:4403]` | User ID, group ID, process ID |
+| `write` | Operation type |
+| `(17669,8666,4993160)` | Operation parameters (inode, size, offset for `write`) |
+| `OK` | Result |
+| `<0.000010>` | Duration in seconds |

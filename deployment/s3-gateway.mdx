@@ -1,0 +1,297 @@
+---
+title: "S3 Gateway"
+description: "Expose a JuiceFS file system as an S3-compatible API endpoint using the built-in S3 Gateway, built on MinIO S3 Gateway."
+---
+
+JuiceFS S3 Gateway lets you access a JuiceFS file system over the S3 protocol. Applications can read and write files using any Amazon S3 SDK, and tools like AWS CLI, MinIO Client, and S3cmd work out of the box.
+
+## How it works
+
+The gateway is built on [MinIO S3 Gateway](https://github.com/minio/minio/tree/ea1803417f80a743fc6c7bb261d864c38628cf8d/docs/gateway). JuiceFS acts as a local disk for the MinIO instance — similar to running `minio server /data1` — and inherits many MinIO advanced features including IAM, bucket event notifications, and the MinIO web file manager.
+
+<CardGroup cols={2}>
+  <Card title="S3 API access" icon="cloud">
+    Allow any S3-compatible client or SDK to access files stored on JuiceFS.
+  </Card>
+  <Card title="Web file manager" icon="browser">
+    Browse and manage files in JuiceFS directly from a browser at the gateway address.
+  </Card>
+  <Card title="IAM and access control" icon="shield">
+    Create users, groups, service accounts, and fine-grained policies using the MinIO admin API.
+  </Card>
+  <Card title="Bucket event notifications" icon="bell">
+    Publish object events (create, delete, access) to Redis, MySQL, PostgreSQL, or webhooks.
+  </Card>
+</CardGroup>
+
+## Quick start
+
+<Steps>
+  <Step title="Set credentials as environment variables">
+    The gateway requires `MINIO_ROOT_USER` (minimum 3 characters) and `MINIO_ROOT_PASSWORD` (minimum 8 characters):
+
+    ```bash
+    export MINIO_ROOT_USER=admin
+    export MINIO_ROOT_PASSWORD=12345678
+    ```
+
+    On Windows, use `set` instead of `export`.
+  </Step>
+  <Step title="Start the gateway">
+    Pass the metadata engine URL as the first argument and the listen address as the second:
+
+    ```bash
+    # Listen on localhost port 9000
+    juicefs gateway redis://localhost:6379/1 localhost:9000
+
+    # Listen on all interfaces (accessible from other hosts)
+    juicefs gateway redis://localhost:6379/1 0.0.0.0:9000
+    ```
+
+    To run in the background (available since v1.2):
+
+    ```bash
+    juicefs gateway redis://localhost:6379 localhost:9000 -d --log=/var/log/juicefs-s3-gateway.log
+    ```
+  </Step>
+  <Step title="Open the web file manager">
+    Navigate to `http://localhost:9000` in your browser. Log in with `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`.
+  </Step>
+</Steps>
+
+## Connect S3 clients
+
+<Tabs>
+  <Tab title="AWS CLI">
+    Install the [AWS CLI](https://aws.amazon.com/cli), then configure it with the gateway credentials:
+
+    ```bash
+    aws configure
+    # AWS Access Key ID: admin
+    # AWS Secret Access Key: 12345678
+    # Default region name: (leave blank)
+    # Default output format: (leave blank)
+    ```
+
+    Use `--endpoint-url` to point at the gateway:
+
+    ```bash
+    # List buckets
+    aws --endpoint-url http://localhost:9000 s3 ls
+
+    # List objects in a bucket
+    aws --endpoint-url http://localhost:9000 s3 ls s3://<bucket>
+    ```
+  </Tab>
+  <Tab title="MinIO Client (mc)">
+    To avoid compatibility issues, use the `RELEASE.2021-04-22T17-40-00Z` version of `mc`. Download it from the [mc releases archive](https://dl.min.io/client/mc/release).
+
+    Add an alias pointing at the gateway:
+
+    ```bash
+    mc alias set juicefs http://localhost:9000 admin 12345678
+    ```
+
+    Then copy, move, and manage files:
+
+    ```bash
+    mc ls juicefs/myjfs
+    mc cp localfile.txt juicefs/myjfs/
+    mc rm juicefs/myjfs/oldfile.txt
+    ```
+  </Tab>
+</Tabs>
+
+## Common options
+
+### Increase local cache
+
+Pass `--cache-size` to pre-allocate local cache (in MiB):
+
+```bash
+juicefs gateway --cache-size 20480 redis://localhost:6379/1 localhost:9000
+```
+
+### Enable multi-bucket support
+
+By default, the gateway exposes a single bucket named after the JuiceFS file system. Use `--multi-buckets` to expose each top-level directory as a separate bucket:
+
+```bash
+juicefs gateway redis://localhost:6379/1 localhost:9000 --multi-buckets
+```
+
+### Retain ETags
+
+ETags are not saved by default. Enable them with `--keep-etag`:
+
+```bash
+juicefs gateway redis://localhost:6379/1 localhost:9000 --keep-etag
+```
+
+Uploaded objects will then return ETag headers on `HeadObject` requests:
+
+```bash
+aws s3api --endpoint=http://localhost:9000 head-object --bucket myjfs --key path/to/file
+```
+
+### Enable object tags and metadata
+
+```bash
+# Enable object tagging
+juicefs gateway redis://localhost:6379/1 localhost:9000 --object-tag
+
+# Enable object metadata (since v1.3)
+juicefs gateway redis://localhost:6379/1 localhost:9000 --object-meta
+```
+
+### Virtual host-style requests
+
+Set the `MINIO_DOMAIN` environment variable to enable virtual host-style access (`bucket.domain.com/object` instead of `domain.com/bucket/object`):
+
+```bash
+export MINIO_DOMAIN=mydomain.com
+juicefs gateway redis://localhost:6379/1 0.0.0.0:9000
+```
+
+### Custom bucket name
+
+By default, the bucket name matches the JuiceFS file system name. Override it with `--bucket-name`:
+
+```bash
+juicefs gateway redis://localhost:6379/1 localhost:9000 --bucket-name mybucket
+```
+
+<Note>
+  `--bucket-name` is ignored when `--multi-buckets` is enabled.
+</Note>
+
+## Run as a systemd service
+
+```bash
+cat > /lib/systemd/system/juicefs-gateway.service <<EOF
+[Unit]
+Description=Juicefs S3 Gateway
+Requires=network.target
+After=multi-user.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Environment="MINIO_ROOT_USER=admin"
+Environment="MINIO_ROOT_PASSWORD=12345678"
+ExecStart=/usr/local/bin/juicefs gateway redis://localhost:6379 localhost:9000
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+Enable and start the service:
+
+```bash
+systemctl daemon-reload
+systemctl enable juicefs-gateway --now
+systemctl status juicefs-gateway
+```
+
+View logs:
+
+```bash
+journalctl -xefu juicefs-gateway.service
+```
+
+## Deploy in Kubernetes
+
+Install with Helm 3.1.0 or later:
+
+```bash
+helm repo add juicefs https://juicedata.github.io/charts/
+helm repo update
+```
+
+Create a values file:
+
+```yaml title="values-mycluster.yaml"
+secret:
+  name: "myjfs"
+  # Populate 'token' for Enterprise Edition; leave empty for Community Edition
+  token: ""
+  accessKey: "your-access-key"
+  secretKey: "your-secret-key"
+```
+
+Deploy:
+
+```bash
+helm upgrade --install -f values-mycluster.yaml s3-gateway juicefs/juicefs-s3-gateway
+```
+
+Check the service:
+
+```bash
+kubectl -n kube-system get svc -l app.kubernetes.io/name=juicefs-s3-gateway
+kubectl -n kube-system get po -l app.kubernetes.io/name=juicefs-s3-gateway
+```
+
+## Identity and access management
+
+The gateway exposes a MinIO-compatible admin API for managing users and permissions.
+
+### Add and manage users
+
+Starting with JuiceFS v1.2, users added via `mc admin user` are shared across all gateway instances on the same file system:
+
+```bash
+# Add a new user
+mc admin user add myjfs user1 secretpassword
+
+# List users
+mc admin user list myjfs
+
+# Assign a policy to a user
+mc admin policy set myjfs readonly user=user1
+```
+
+Built-in policies are `readonly`, `readwrite`, `writeonly`, and `consoleAdmin`.
+
+### Manage IAM refresh interval
+
+By default, each gateway instance refreshes its in-memory IAM cache every 5 minutes. Adjust this with `--refresh-iam-interval`:
+
+```bash
+juicefs gateway redis://localhost:6379 localhost:9000 --refresh-iam-interval 1m
+```
+
+<Tip>
+  In a multi-gateway setup, configuration changes take effect within one refresh interval. To force immediate effect on a specific instance, restart it manually.
+</Tip>
+
+### Multiple gateway instances
+
+You can run multiple gateway instances on different nodes pointing at the same JuiceFS file system for high availability. Follow these rules:
+
+- Start all instances with the same UID and GID.
+- Ensure port numbers do not conflict when multiple instances run on the same machine.
+- IAM refresh intervals can vary between instances, but avoid setting them too short.
+
+## Command flags reference
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--log` | `juicefs-gateway.log` | Path for gateway log file. |
+| `--access-log` | | Path for JuiceFS access log. |
+| `--background` / `-d` | `false` | Run in background. |
+| `--no-banner` | `false` | Disable MinIO startup information. |
+| `--multi-buckets` | `false` | Use top-level directories as buckets. |
+| `--bucket-name` | | Custom bucket name (overrides file system name). |
+| `--keep-etag` | `false` | Save and return ETag for uploaded objects. |
+| `--umask` | `022` | Umask for new files and directories (octal). |
+| `--object-tag` | `false` | Enable object tagging API. |
+| `--object-meta` | `false` | Enable object metadata API. |
+| `--head-dir` | `false` | Allow HEAD requests on directories. |
+| `--hide-dir-object` | `false` | Hide directories created by PUT Object API. |
+| `--domain` | | Domain for virtual host-style requests. |
+| `--refresh-iam-interval` | `5m` | Interval to reload IAM configuration from storage. |

@@ -1,0 +1,324 @@
+---
+title: "Installation"
+description: "Install the JuiceFS client on Linux, macOS, or Windows using pre-built binaries, package managers, Docker, or by building from source."
+---
+
+JuiceFS has good cross-platform capability and supports various operating systems across almost all major architectures, including Linux, macOS, and Windows.
+
+The JuiceFS client is a single binary. You can download a pre-compiled release and use it directly, or compile it from source.
+
+## One-click installation
+
+The one-click installation script works on Linux and macOS. It automatically downloads and installs the latest JuiceFS client based on your hardware architecture.
+
+<CodeGroup>
+
+```bash Default location (/usr/local/bin)
+curl -sSL https://d.juicefs.com/install | sh -
+```
+
+```bash Custom location (e.g. /tmp)
+curl -sSL https://d.juicefs.com/install | sh -s /tmp
+```
+
+</CodeGroup>
+
+<Tip>Most users should use the default location. Only specify a custom path if you have a specific requirement for the install directory.</Tip>
+
+## Pre-compiled binaries
+
+Download the latest release from [GitHub Releases](https://github.com/juicedata/juicefs/releases). Each release includes pre-compiled binaries for multiple CPU architectures and operating systems.
+
+| File name | Description |
+|---|---|
+| `juicefs-x.y.z-darwin-amd64.tar.gz` | macOS with Intel chips |
+| `juicefs-x.y.z-darwin-arm64.tar.gz` | macOS with M1/M2 chips |
+| `juicefs-x.y.z-linux-amd64.tar.gz` | Linux on x86 architecture |
+| `juicefs-x.y.z-linux-arm64.tar.gz` | Linux on ARM architecture |
+| `juicefs-x.y.z-windows-amd64.tar.gz` | Windows on x86 architecture |
+| `juicefs-hadoop-x.y.z.jar` | Hadoop Java SDK (Linux, macOS, Windows) |
+
+<Tabs>
+  <Tab title="Linux">
+    For Linux with x86 architecture, download the `linux-amd64` archive:
+
+    <Steps>
+      <Step title="Get the latest version number">
+        ```bash
+        JFS_LATEST_TAG=$(curl -s https://api.github.com/repos/juicedata/juicefs/releases/latest | grep 'tag_name' | cut -d '"' -f 4 | tr -d 'v')
+        ```
+      </Step>
+      <Step title="Download the archive">
+        ```bash
+        wget "https://github.com/juicedata/juicefs/releases/download/v${JFS_LATEST_TAG}/juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz"
+        ```
+      </Step>
+      <Step title="Extract the archive">
+        ```bash
+        tar -zxf "juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz"
+        ```
+      </Step>
+      <Step title="Install the binary">
+        ```bash
+        sudo install juicefs /usr/local/bin
+        ```
+      </Step>
+    </Steps>
+
+    <Info>If the terminal shows `command not found`, `/usr/local/bin` may not be in your `PATH`. Run `echo $PATH` to see which paths are configured, then reinstall to a path that is listed.</Info>
+
+    ### Package managers
+
+    <AccordionGroup>
+      <Accordion title="Ubuntu PPA">
+        JuiceFS provides a [PPA repository](https://launchpad.net/~juicefs) for Ubuntu. Choose the repository for your CPU architecture:
+
+        - **x86**: `ppa:juicefs/ppa`
+        - **ARM**: `ppa:juicefs/arm64`
+
+        For Ubuntu 22.04 on x86:
+
+        ```bash
+        sudo add-apt-repository ppa:juicefs/ppa
+        sudo apt-get update
+        sudo apt-get install juicefs
+        ```
+      </Accordion>
+      <Accordion title="Fedora Copr">
+        JuiceFS provides a [Copr repository](https://copr.fedorainfracloud.org/coprs/juicedata/juicefs) for Red Hat-based distributions, including Amazon Linux 2023, CentOS 8/9, Fedora 37–39, and RHEL 7/8/9.
+
+        ```bash
+        sudo dnf copr enable -y juicedata/juicefs
+        sudo dnf install juicefs
+        ```
+      </Accordion>
+      <Accordion title="Snapcraft">
+        JuiceFS is available on [Canonical Snapcraft](https://snapcraft.io) for Ubuntu 16.04+ and other Snap-compatible systems:
+
+        ```bash
+        sudo snap install juicefs
+        ```
+
+        Since Snap runs in a closed sandbox, FUSE mounts may be affected. Remove the restriction with:
+
+        ```bash
+        sudo ln -s -f /snap/juicefs/current/juicefs /snap/bin/juicefs
+        ```
+
+        To update the client later:
+
+        ```bash
+        sudo snap refresh juicefs
+        ```
+      </Accordion>
+      <Accordion title="AUR (Arch Linux)">
+        JuiceFS provides an [AUR package](https://aur.archlinux.org/packages/juicefs) for Arch Linux and its derivatives. Three officially maintained packages are available:
+
+        - `aur/juicefs` — stable, compiled from source during install
+        - `aur/juicefs-bin` — stable, installs a pre-compiled binary directly
+        - `aur/juicefs-git` — development version, compiled from the latest source
+
+        Install using Yay:
+
+        ```bash
+        yay -S juicefs
+        ```
+      </Accordion>
+    </AccordionGroup>
+  </Tab>
+  <Tab title="macOS">
+    macOS does not support the FUSE interface by default. Install [macFUSE](https://osxfuse.github.io) to enable FUSE mounting. If you only plan to use WebDAV, Gateway, or the Python SDK, macFUSE is not required.
+
+    ### Homebrew
+
+    ```bash
+    brew install juicefs
+    ```
+
+    ### Pre-compiled binary
+
+    Download the `darwin-amd64` (Intel) or `darwin-arm64` (Apple Silicon) archive, extract it, and install:
+
+    ```bash
+    sudo install juicefs /usr/local/bin
+    ```
+  </Tab>
+  <Tab title="Windows">
+    Windows does not natively support the FUSE interface. Download and install [WinFsp](https://winfsp.dev) first to enable FUSE support.
+
+    <Note>**WinFsp** is an open source Windows file system proxy that provides a FUSE emulation layer, allowing JuiceFS to mount file systems on Windows.</Note>
+
+    ### Pre-compiled binary
+
+    Download the `windows-amd64` archive, extract it, and you'll get `juicefs.exe`. Place it in a directory that's on your `PATH`:
+
+    - Move `juicefs.exe` to `C:\Windows\System32` to use it from any directory, or
+    - Create `C:\juicefs\`, place `juicefs.exe` inside, and add `C:\juicefs` to your system `PATH` environment variable.
+
+    ### Scoop
+
+    If you have [Scoop](https://scoop.sh) installed:
+
+    ```bash
+    scoop install juicefs
+    ```
+
+    ### WSL (Windows Subsystem for Linux)
+
+    [WSL](https://docs.microsoft.com/en-us/windows/wsl/about) is supported from Windows 10 version 2004 and Windows 11 onwards. You can run the Linux JuiceFS client natively through WSL.
+  </Tab>
+</Tabs>
+
+## Docker
+
+Use the following `Dockerfile` to build a JuiceFS client image. It can be used as a standalone image or as a base for bundling JuiceFS with other applications.
+
+```dockerfile
+FROM ubuntu:20.04
+
+RUN apt update && apt install -y curl fuse && \
+    apt-get autoremove && \
+    apt-get clean && \
+    rm -rf \
+    /tmp/* \
+    /var/lib/apt/lists/* \
+    /var/tmp/*
+
+RUN set -x && \
+    mkdir /juicefs && \
+    cd /juicefs && \
+    JFS_LATEST_TAG=$(curl -s https://api.github.com/repos/juicedata/juicefs/releases/latest | grep 'tag_name' | cut -d '"' -f 4 | tr -d 'v') && \
+    curl -s -L "https://github.com/juicedata/juicefs/releases/download/v${JFS_LATEST_TAG}/juicefs-${JFS_LATEST_TAG}-linux-amd64.tar.gz" \
+    | tar -zx && \
+    install juicefs /usr/bin && \
+    cd .. && \
+    rm -rf /juicefs
+
+CMD [ "juicefs" ]
+```
+
+## Build from source
+
+If no pre-compiled binary is available for your operating system (e.g. FreeBSD), you can compile the JuiceFS client manually.
+
+<Warning>Do not use clients compiled from the development branch (`main`) in production environments. Switch to a stable release tag before building.</Warning>
+
+<Tabs>
+  <Tab title="Unix-like (Linux, macOS, BSD)">
+    **Prerequisites:**
+    - [Go](https://golang.org) 1.20+
+    - GCC 5.4+
+
+    <Steps>
+      <Step title="Clone the source code">
+        ```bash
+        git clone https://github.com/juicedata/juicefs.git
+        ```
+      </Step>
+      <Step title="Enter the project directory">
+        ```bash
+        cd juicefs
+        ```
+      </Step>
+      <Step title="Switch to a stable release (optional)">
+        ```bash
+        git checkout v1.0.0
+        ```
+      </Step>
+      <Step title="Compile">
+        ```bash
+        make
+        ```
+
+        The compiled `juicefs` binary is in the current directory.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Windows">
+    **Prerequisites:**
+    - [WinFsp](https://github.com/winfsp/winfsp)
+    - [Go](https://golang.org) 1.20+
+    - GCC 5.4+ via [MinGW-w64](https://www.mingw-w64.org/downloads)
+
+    Install MinGW-w64, extract it to `C:\`, and add `C:\mingw64\bin` to your system `PATH`. Verify with `gcc -v` in PowerShell.
+
+    <Steps>
+      <Step title="Clone the project">
+        ```bash
+        git clone https://github.com/juicedata/juicefs.git && cd juicefs
+        ```
+      </Step>
+      <Step title="Copy WinFsp headers">
+        ```bash
+        mkdir "C:\WinFsp\inc\fuse"
+        copy .\hack\winfsp_headers\* C:\WinFsp\inc\fuse\
+        set CGO_CFLAGS=-IC:/WinFsp/inc/fuse
+        go env -w CGO_CFLAGS=-IC:/WinFsp/inc/fuse
+        ```
+      </Step>
+      <Step title="Compile">
+        ```bash
+        go build -ldflags="-s -w" -o juicefs.exe .
+        ```
+
+        The compiled `juicefs.exe` binary is in the current directory. Move it to `C:\Windows\System32` for system-wide access.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Cross-compile Windows client on Linux">
+    In addition to `go` and `gcc`, install [MinGW-w64](https://www.mingw-w64.org/downloads):
+
+    ```bash
+    sudo apt install mingw-w64
+    ```
+
+    Then compile the Windows client:
+
+    ```bash
+    make juicefs.exe
+    ```
+
+    The output binary `juicefs.exe` is in the current directory.
+  </Tab>
+  <Tab title="Cross-compile Linux client on macOS">
+    <Steps>
+      <Step title="Clone the project">
+        ```bash
+        git clone https://github.com/juicedata/juicefs.git && cd juicefs
+        ```
+      </Step>
+      <Step title="Install cross-compilation dependencies">
+        ```bash
+        brew install FiloSottile/musl-cross/musl-cross
+        ```
+      </Step>
+      <Step title="Compile">
+        ```bash
+        make juicefs.linux
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Verify the installation
+
+After installing, run `juicefs` in your terminal. A successful installation returns the help message:
+
+```bash
+juicefs --version
+```
+
+## Uninstall
+
+The JuiceFS client is a single binary, so uninstalling is straightforward. First, find the binary location:
+
+```bash
+which juicefs
+```
+
+Then remove the binary. For example, on Linux with the default install path:
+
+```bash
+sudo rm /usr/local/bin/juicefs
+```

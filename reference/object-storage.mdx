@@ -1,0 +1,893 @@
+---
+title: "Object storage"
+description: "JuiceFS supports over 30 object storage backends including Amazon S3, Google Cloud Storage, Azure Blob, Alibaba OSS, MinIO, Ceph, HDFS, and local disk. Learn how to configure each provider."
+keywords: ["object storage", "s3", "gcs", "azure blob", "oss", "cos", "obs", "minio", "ceph", "hdfs", "juicefs format"]
+---
+
+JuiceFS stores file data in an object storage backend and stores metadata separately in a [metadata engine](/reference/metadata-engines). When you create a JuiceFS file system with `juicefs format`, you specify which object storage to use and how to authenticate to it.
+
+## Storage options
+
+Every `juicefs format` command uses these three core options to configure object storage:
+
+| Option | Description |
+|--------|-------------|
+| `--storage` | Storage type identifier (e.g. `s3`, `gs`, `wasb`, `oss`) |
+| `--bucket` | Bucket URL or endpoint address |
+| `--access-key` | Access key ID for authentication |
+| `--secret-key` | Secret access key for authentication |
+
+Example using Amazon S3:
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-2.amazonaws.com \
+    --access-key abcdefghijklmn \
+    --secret-key nmlkjihgfedAcBdEfg \
+    redis://192.168.1.6/1 \
+    myjfs
+```
+
+## Credentials
+
+Pass credentials via environment variables instead of command-line flags to keep them out of shell history:
+
+```shell
+export ACCESS_KEY=abcdefghijklmn
+export SECRET_KEY=nmlkjihgfedAcBdEfg
+juicefs format \
+    --storage s3 \
+    --bucket https://myjuicefs.s3.us-east-2.amazonaws.com \
+    redis://192.168.1.6/1 \
+    myjfs
+```
+
+Cloud providers also support IAM roles. If the VM instance already has the necessary permissions on the object storage, you can omit `--access-key` and `--secret-key` entirely.
+
+### Temporary credentials (STS)
+
+Temporary credentials include an Access Key, Secret Key, and a time-limited session token. Pass the token with `--session-token`:
+
+```shell
+juicefs format \
+    --storage oss \
+    --access-key xxxx \
+    --secret-key xxxx \
+    --session-token xxxx \
+    --bucket https://bucketName.oss-cn-hangzhou.aliyuncs.com \
+    redis://localhost:6379/1 \
+    myjfs
+```
+
+Because temporary credentials expire, update them before expiry without stopping JuiceFS:
+
+```shell
+juicefs config <meta-url> --access-key xxxx --secret-key xxxx --session-token xxxx
+```
+
+Clients already running will pick up the new credentials within a minute.
+
+## Additional bucket URL options
+
+You can pass TLS and mTLS options as URL query parameters in `--bucket`:
+
+```shell
+# Skip TLS verification
+--bucket "https://myjuicefs.s3.us-east-2.amazonaws.com?tls-insecure-skip-verify=true"
+
+# mTLS client certificates
+--bucket "https://myjuicefs.s3.us-east-2.amazonaws.com?ca-certs=./ca&ssl-cert=./cert&ssl-key=./privatekey"
+```
+
+## Internal vs. public endpoints
+
+When a file system is shared across machines on different networks, you can use separate endpoints per mount:
+
+- Use the **internal endpoint** with `--bucket` when formatting (lower latency, free traffic)
+- Override with a **public endpoint** using `--bucket` when mounting from outside the cloud
+
+```shell
+# Format with internal endpoint
+juicefs format --storage s3 --bucket https://myjuicefs.s3.us-east-1.amazonaws.com ...
+
+# Mount from external network with public endpoint
+juicefs mount --bucket https://myjuicefs.s3.us-east-1.amazonaws.com -d <meta-url> /mnt/jfs
+```
+
+## Data sharding
+
+Distribute data across multiple buckets to increase write throughput under heavy concurrency. Use the `--shards` option with an integer wildcard `%d` in the bucket name:
+
+```shell
+juicefs format \
+    --storage s3 \
+    --shards 4 \
+    --bucket "https://myjfs-%d.s3.us-east-2.amazonaws.com" \
+    ...
+```
+
+This creates four buckets: `myjfs-0`, `myjfs-1`, `myjfs-2`, `myjfs-3`. The shard count cannot be changed after the file system is created.
+
+<Warning>
+Data sharding is set at creation time and cannot be modified. You cannot add or remove shards, or disable sharding, after formatting.
+</Warning>
+
+## Storage class
+
+Set the default object storage class with `--storage-class` at format or mount time:
+
+```shell
+juicefs format --storage-class STANDARD_IA ...
+```
+
+<Note>
+Archive and deep-archive storage classes require restoring objects before access. Infrequent-access classes may incur minimum billing units and retrieval charges.
+</Note>
+
+---
+
+## Supported providers
+
+<Tabs>
+  <Tab title="Amazon S3">
+
+### Amazon S3
+
+**Storage type:** `s3`
+
+S3 supports two endpoint styles:
+
+- **Virtual-hosted-style:** `https://<bucket>.s3.<region>.amazonaws.com`
+- **Path-style:** `https://s3.<region>.amazonaws.com/<bucket>`
+
+Both are supported by JuiceFS. Replace `<region>` with the actual region code (e.g. `us-east-1`).
+
+<Tabs>
+  <Tab title="Virtual-hosted-style">
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://<bucket>.s3.<region>.amazonaws.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+  </Tab>
+  <Tab title="Path-style">
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://s3.<region>.amazonaws.com/<bucket> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+  </Tab>
+</Tabs>
+
+<Note>
+For AWS China regions, append `.cn` to the host: `amazonaws.com.cn`. For public buckets with anonymous access, set `--access-key anonymous`.
+</Note>
+
+The default region is `us-east-1`. Override it with an environment variable:
+
+```shell
+export AWS_REGION=eu-west-1
+```
+
+**S3-compatible services** (MinIO, Ceph RGW, Cloudflare R2, etc.) also use `--storage s3` with the appropriate endpoint URL.
+
+  </Tab>
+  <Tab title="Google Cloud Storage">
+
+### Google Cloud Storage
+
+**Storage type:** `gs`
+
+GCS uses IAM for access control. When the VM and bucket belong to the same service account, no credentials are needed — the platform authenticates automatically.
+
+For access from outside Google Cloud, create a service account JSON key and set the path via environment variable:
+
+```shell
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/service-account-file.json"
+```
+
+Then format the file system — no credentials in the command:
+
+```shell
+juicefs format \
+    --storage gs \
+    --bucket <bucket>[.region] \
+    --access-key <service-account-email> \
+    --secret-key <service-account-key> \
+    <meta-url> myjfs
+```
+
+Because bucket names are globally unique in GCS, you only need to specify the bucket name in `--bucket`.
+
+  </Tab>
+  <Tab title="Azure Blob">
+
+### Azure Blob Storage
+
+**Storage type:** `wasb`
+
+The `--bucket` format is `https://<container>.<endpoint>`:
+
+- Azure Global: `core.windows.net`
+- Azure China: `core.chinacloudapi.cn`
+
+<CodeGroup>
+
+```shell Access key
+juicefs format \
+    --storage wasb \
+    --bucket https://<container>.core.windows.net \
+    --access-key <storage-account-name> \
+    --secret-key <storage-account-access-key> \
+    <meta-url> myjfs
+```
+
+```shell Connection string
+export AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=XXX;AccountKey=XXX;EndpointSuffix=core.windows.net"
+juicefs format \
+    --storage wasb \
+    --bucket https://<container> \
+    <meta-url> myjfs
+```
+
+</CodeGroup>
+
+<Note>
+For Azure China, use `EndpointSuffix=core.chinacloudapi.cn` in the connection string.
+</Note>
+
+  </Tab>
+  <Tab title="Alibaba Cloud OSS">
+
+### Alibaba Cloud OSS
+
+**Storage type:** `oss`
+
+OSS provides multiple endpoints per region (public and internal). Use the internal endpoint when running on Alibaba Cloud servers.
+
+<CodeGroup>
+
+```shell Access key
+juicefs format \
+    --storage oss \
+    --bucket https://<bucket>.<endpoint> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+```shell RAM role (on Alibaba Cloud server)
+# No access-key/secret-key needed when a RAM role is assigned
+juicefs format \
+    --storage oss \
+    --bucket <bucket> \
+    <meta-url> myjfs
+```
+
+```shell STS temporary credentials
+export ALICLOUD_ACCESS_KEY_ID=XXX
+export ALICLOUD_ACCESS_KEY_SECRET=XXX
+export SECURITY_TOKEN=XXX
+juicefs format \
+    --storage oss \
+    --bucket https://<bucket>.<endpoint> \
+    <meta-url> myjfs
+```
+
+</CodeGroup>
+
+  </Tab>
+  <Tab title="Tencent Cloud COS">
+
+### Tencent Cloud COS
+
+**Storage type:** `cos`
+
+Tencent COS bucket names follow the format `<bucket>-<APPID>`. The full `--bucket` URL is:
+
+```
+https://<bucket>-<APPID>.cos.<region>.myqcloud.com
+```
+
+Replace `<region>` with the region code (e.g. `ap-shanghai`).
+
+<CodeGroup>
+
+```shell External access
+juicefs format \
+    --storage cos \
+    --bucket https://<bucket>-<APPID>.cos.<region>.myqcloud.com \
+    --access-key <secret-id> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+```shell On Tencent Cloud server
+juicefs format \
+    --storage cos \
+    --bucket <bucket>-<APPID> \
+    --access-key <secret-id> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+</CodeGroup>
+
+  </Tab>
+  <Tab title="Huawei Cloud OBS">
+
+### Huawei Cloud OBS
+
+**Storage type:** `obs`
+
+The `--bucket` format is `https://<bucket>.obs.<region>.myhuaweicloud.com`. Region code for Beijing 1 is `cn-north-1`.
+
+<CodeGroup>
+
+```shell External access
+juicefs format \
+    --storage obs \
+    --bucket https://<bucket>.obs.<region>.myhuaweicloud.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+```shell On Huawei Cloud server
+juicefs format \
+    --storage obs \
+    --bucket <bucket> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+</CodeGroup>
+
+  </Tab>
+  <Tab title="Backblaze B2">
+
+### Backblaze B2
+
+**Storage type:** `b2` (native API) or `s3` (S3-compatible API)
+
+Create an [Application Key](https://www.backblaze.com/b2/docs/application_keys.html). The **Application Key ID** maps to `--access-key` and the **Application Key** maps to `--secret-key`.
+
+<CodeGroup>
+
+```shell B2 native API
+juicefs format \
+    --storage b2 \
+    --bucket <bucket> \
+    --access-key <application-key-ID> \
+    --secret-key <application-key> \
+    <meta-url> myjfs
+```
+
+```shell S3-compatible API
+juicefs format \
+    --storage s3 \
+    --bucket https://s3.eu-central-003.backblazeb2.com/<bucket> \
+    --access-key <application-key-ID> \
+    --secret-key <application-key> \
+    <meta-url> myjfs
+```
+
+</CodeGroup>
+
+  </Tab>
+  <Tab title="Wasabi">
+
+### Wasabi
+
+**Storage type:** `wasabi`
+
+The `--bucket` format is `https://<bucket>.s3.<region>.wasabisys.com`. Region code for US East 1 is `us-east-1`.
+
+```shell
+juicefs format \
+    --storage wasabi \
+    --bucket https://<bucket>.s3.<region>.wasabisys.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+  </Tab>
+  <Tab title="MinIO">
+
+### MinIO
+
+**Storage type:** `minio`
+
+[MinIO](https://min.io) is an open-source, S3-compatible object store. Run it locally with Docker:
+
+```shell
+docker run -d --name minio \
+    -p 9000:9000 \
+    -p 9900:9900 \
+    -e "MINIO_ROOT_USER=minioadmin" \
+    -e "MINIO_ROOT_PASSWORD=minioadmin" \
+    -v $PWD/minio-data:/data \
+    --restart unless-stopped \
+    minio/minio server /data --console-address ":9900"
+```
+
+JuiceFS only supports path-style MinIO addresses:
+
+```shell
+juicefs format \
+    --storage minio \
+    --bucket http://127.0.0.1:9000/<bucket> \
+    --access-key minioadmin \
+    --secret-key minioadmin \
+    <meta-url> myjfs
+```
+
+<Tip>
+For multi-node MinIO deployments, use a DNS address that resolves to all MinIO node IPs as a simple load balancer: `http://minio.example.com:9000/myjfs`.
+</Tip>
+
+Set the MinIO region with the `MINIO_REGION` environment variable (defaults to `us-east-1`).
+
+  </Tab>
+  <Tab title="Ceph">
+
+### Ceph RADOS
+
+**Storage type:** `ceph`
+
+Ceph RADOS uses the native `librados` API for direct access to the Ceph storage cluster. This requires a custom JuiceFS build.
+
+**Install librados** (version must match your Ceph installation):
+
+<Tabs>
+  <Tab title="Debian and derivatives">
+
+```shell
+sudo apt-get install librados-dev
+```
+
+  </Tab>
+  <Tab title="RHEL and derivatives">
+
+```shell
+sudo yum install librados2-devel
+```
+
+  </Tab>
+</Tabs>
+
+**Build JuiceFS with Ceph support:**
+
+```shell
+make juicefs.ceph
+```
+
+**Option mapping for Ceph:**
+
+| JuiceFS option | Ceph equivalent |
+|----------------|-----------------|
+| `--bucket` | Pool name, format: `ceph://<pool-name>` |
+| `--access-key` | Ceph cluster name (default: `ceph`) |
+| `--secret-key` | Ceph client user name (default: `client.admin`) |
+
+`librados` reads the Ceph configuration from these locations in order: `CEPH_CONF` env variable, `/etc/ceph/ceph.conf`, `~/.ceph/config`, `ceph.conf` in current directory.
+
+```shell
+juicefs.ceph format \
+    --storage ceph \
+    --bucket ceph://<pool-name> \
+    --access-key <cluster-name> \
+    --secret-key <user-name> \
+    <meta-url> myjfs
+```
+
+### Ceph RGW
+
+**Storage type:** `s3`
+
+Ceph Object Gateway provides an S3-compatible interface on top of RADOS. Use `--storage s3` with a virtual-hosted-style URL:
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket http://<bucket>.<endpoint> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+  </Tab>
+  <Tab title="HDFS">
+
+### HDFS
+
+**Storage type:** `hdfs`
+
+[HDFS](https://hadoop.apache.org) is the Hadoop distributed file system. JuiceFS loads Hadoop client configuration from `$HADOOP_CONF_DIR` or `$HADOOP_HOME`.
+
+```shell
+juicefs format \
+    --storage hdfs \
+    --bucket namenode1:8020 \
+    --access-key hdfs \
+    <meta-url> myjfs
+```
+
+`--access-key` sets the HDFS username. When omitted, JuiceFS uses the current OS user. If the bucket is left empty, JuiceFS uses the default HDFS from Hadoop configuration.
+
+**Bucket format:**
+
+```
+[hdfs://]namenode:port[/path]
+```
+
+**For HA clusters:**
+
+```
+[hdfs://]namenode1:port,namenode2:port[/path]
+[hdfs://]nameservice[/path]
+```
+
+**Kerberos authentication:**
+
+```shell
+export KRB5KEYTAB=/path/to/user.keytab
+export KRB5PRINCIPAL=user@REALM.COM
+juicefs format \
+    --storage hdfs \
+    --bucket namenode1:8020 \
+    <meta-url> myjfs
+```
+
+  </Tab>
+  <Tab title="Local disk">
+
+### Local disk
+
+**Storage type:** `file`
+
+When no storage type is specified, JuiceFS uses the local disk. Default paths:
+- Root user: `/var/jfs`
+- Regular users: `~/.juicefs/local`
+
+```shell
+# Minimal setup using local Redis and local disk
+juicefs format redis://localhost:6379/1 test
+```
+
+Local storage is also used when mounting an NFS share that is already mounted locally:
+
+```shell
+sudo mount -t nfs 192.168.1.11:/srv/data /mnt/data
+sudo juicefs format \
+    --storage file \
+    --bucket /mnt/data \
+    redis://localhost:6379/1 myjfs
+```
+
+<Warning>
+Local disk storage cannot be accessed by other machines on the network. Use it only for single-node deployments or local development.
+</Warning>
+
+### NFS (direct mode)
+
+**Storage type:** `nfs`
+
+JuiceFS v1.2+ supports NFS in direct mode using the built-in NFSv3 client, without pre-mounting the share:
+
+```shell
+sudo juicefs format \
+    --storage nfs \
+    --bucket 192.168.1.11:/srv/data \
+    redis://localhost:6379/1 myjfs
+```
+
+NFS direct mode only supports NFSv3. The JuiceFS client must have permission to access the NFS share. To avoid `root_squash` issues, set the shared directory owner to `nobody:nogroup` or add `no_root_squash` to the NFS export.
+
+### SFTP / SSH
+
+**Storage type:** `sftp`
+
+JuiceFS can read and write data on any SSH-enabled host:
+
+```shell
+juicefs format \
+    --storage sftp \
+    --bucket 192.168.1.11:myjfs/ \
+    --access-key tom \
+    --secret-key 123456 \
+    redis://localhost:6379/1 myjfs
+```
+
+`--bucket` format: `[sftp://]<IP/Domain>:[port]:<Path>`. Directory path must end with `/`. Port defaults to `22`.
+
+  </Tab>
+  <Tab title="More providers">
+
+### Cloudflare R2
+
+**Storage type:** `s3`
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://<ACCOUNT_ID>.r2.cloudflarestorage.com/myjfs \
+    --access-key <your-access-key> \
+    --secret-key <your-secret-key> \
+    <meta-url> myjfs
+```
+
+<Warning>
+Cloudflare R2 `ListObjects` is not fully S3-compatible (results are unsorted). This affects `juicefs gc`, `juicefs fsck`, `juicefs sync`, and `juicefs destroy`. When mounting, disable automatic metadata backup with `--backup-meta 0`.
+</Warning>
+
+---
+
+### DigitalOcean Spaces
+
+**Storage type:** `space`
+
+```shell
+juicefs format \
+    --storage space \
+    --bucket https://<space-name>.<region>.digitaloceanspaces.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### Scaleway Object Storage
+
+**Storage type:** `scw`
+
+```shell
+juicefs format \
+    --storage scw \
+    --bucket https://<bucket>.s3.<region>.scw.cloud \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### Storj DCS
+
+**Storage type:** `s3`
+
+Available regions: `us1`, `ap1`, `eu1`.
+
+```shell
+juicefs format \
+    --storage s3 \
+    --bucket https://gateway.<region>.storjshare.io/<bucket> \
+    --access-key <your-access-key> \
+    --secret-key <your-secret-key> \
+    <meta-url> myjfs
+```
+
+<Warning>
+Storj DCS `ListObjects` is not fully S3-compatible. This affects `juicefs gc`, `juicefs fsck`, `juicefs sync`, and `juicefs destroy`. Add `--backup-meta 0` when mounting.
+</Warning>
+
+---
+
+### Baidu Object Storage
+
+**Storage type:** `bos`
+
+```shell
+juicefs format \
+    --storage bos \
+    --bucket https://<bucket>.<region>.bcebos.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### Volcano Engine TOS
+
+**Storage type:** `tos`
+
+```shell
+juicefs format \
+    --storage tos \
+    --bucket https://<bucket>.<endpoint> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### Kingsoft Cloud KS3
+
+**Storage type:** `ks3`
+
+```shell
+juicefs format \
+    --storage ks3 \
+    --bucket https://<bucket>.<endpoint> \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### QingStor
+
+**Storage type:** `qingstor`
+
+```shell
+juicefs format \
+    --storage qingstor \
+    --bucket https://<bucket>.<region>.qingstor.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### Qiniu
+
+**Storage type:** `qiniu`
+
+```shell
+juicefs format \
+    --storage qiniu \
+    --bucket https://<bucket>.s3-<region>.qiniucs.com \
+    --access-key <access-key> \
+    --secret-key <secret-key> \
+    <meta-url> myjfs
+```
+
+---
+
+### IBM Cloud Object Storage
+
+**Storage type:** `ibmcos`
+
+The API key maps to `--access-key` and the instance ID maps to `--secret-key`.
+
+```shell
+juicefs format \
+    --storage ibmcos \
+    --bucket https://<bucket>.<endpoint> \
+    --access-key <API-key> \
+    --secret-key <instance-ID> \
+    <meta-url> myjfs
+```
+
+---
+
+### WebDAV
+
+**Storage type:** `webdav`
+
+```shell
+juicefs format \
+    --storage webdav \
+    --bucket http://<endpoint>/ \
+    --access-key <username> \
+    --secret-key <password> \
+    <meta-url> myjfs
+```
+
+---
+
+### OpenStack Swift
+
+**Storage type:** `swift`
+
+JuiceFS supports Swift V1 authentication only.
+
+```shell
+juicefs format \
+    --storage swift \
+    --bucket http://<container>.<endpoint> \
+    --access-key <username> \
+    --secret-key <password> \
+    <meta-url> myjfs
+```
+
+---
+
+### Gluster
+
+**Storage type:** `gluster`
+
+Requires a custom build with `libgfapi` (versions 6.0–10.1):
+
+<Tabs>
+  <Tab title="Debian and derivatives">
+
+```shell
+sudo apt-get install uuid-dev libglusterfs-dev glusterfs-common
+```
+
+  </Tab>
+  <Tab title="RHEL and derivatives">
+
+```shell
+sudo yum install glusterfs glusterfs-api-devel glusterfs-libs
+```
+
+  </Tab>
+</Tabs>
+
+```shell
+make juicefs.gluster
+
+juicefs format \
+    --storage gluster \
+    --bucket host1,host2,host3/gv0 \
+    <meta-url> myjfs
+```
+
+`--bucket` format: `<host[,host...]>/<volume_name>`.
+
+  </Tab>
+</Tabs>
+
+---
+
+## All supported providers
+
+| Provider | `--storage` value |
+|----------|-------------------|
+| Amazon S3 | `s3` |
+| Google Cloud Storage | `gs` |
+| Azure Blob Storage | `wasb` |
+| Backblaze B2 (native) | `b2` |
+| Backblaze B2 (S3-compatible) | `s3` |
+| IBM Cloud Object Storage | `ibmcos` |
+| Oracle Cloud Object Storage | `s3` |
+| Scaleway Object Storage | `scw` |
+| DigitalOcean Spaces | `space` |
+| Wasabi | `wasabi` |
+| Storj DCS | `s3` |
+| Vultr Object Storage | `s3` |
+| Cloudflare R2 | `s3` |
+| Bunny Storage | `bunny` |
+| Alibaba Cloud OSS | `oss` |
+| Tencent Cloud COS | `cos` |
+| Huawei Cloud OBS | `obs` |
+| Baidu Object Storage | `bos` |
+| Volcano Engine TOS | `tos` |
+| Kingsoft Cloud KS3 | `ks3` |
+| QingStor | `qingstor` |
+| Qiniu | `qiniu` |
+| CTYun OOS | `oos` |
+| ECloud Object Storage | `eos` |
+| JD Cloud OSS | `s3` |
+| UCloud US3 | `ufile` |
+| Ceph RADOS | `ceph` |
+| Ceph RGW | `s3` |
+| Gluster | `gluster` |
+| OpenStack Swift | `swift` |
+| MinIO | `minio` |
+| WebDAV | `webdav` |
+| HDFS | `hdfs` |
+| Apache Ozone | `s3` |
+| Local disk | `file` |
+| NFS (direct) | `nfs` |
+| SFTP / SSH | `sftp` |

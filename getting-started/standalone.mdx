@@ -1,0 +1,157 @@
+---
+title: "Standalone mode"
+description: "Create and mount a JuiceFS file system on a single machine using SQLite as the metadata engine and local disk or object storage as the backend."
+---
+
+JuiceFS separates data storage from metadata storage. Data is stored in an object storage backend (or local disk), while metadata is stored in a database called the metadata engine.
+
+For a quick standalone setup, you can use **SQLite** as the metadata engine and your **local disk** as the storage backend — no external services required.
+
+## Prerequisites
+
+Install the JuiceFS client before proceeding. On Linux and macOS, use the one-click script:
+
+```bash
+curl -sSL https://d.juicefs.com/install | sh -
+```
+
+For other platforms, see [Installation](/getting-started/installation).
+
+Once installed, running `juicefs` in the terminal will return the help output.
+
+## Create a file system using local storage
+
+<Steps>
+  <Step title="Format the file system">
+    The `juicefs format` command creates a new file system. The basic usage is:
+
+    ```bash
+    juicefs format [command options] META-URL NAME
+    ```
+
+    - `META-URL` — the metadata engine URL or file path (e.g. `sqlite3://myjfs.db`)
+    - `NAME` — the name of the file system
+
+    To create a file system named `myjfs` backed by SQLite and your local disk, run:
+
+    ```bash
+    juicefs format sqlite3://myjfs.db myjfs
+    ```
+
+    This creates a SQLite database file `myjfs.db` in the current directory. JuiceFS uses it to store all metadata for `myjfs`. Since no `--storage` option is specified, data is stored on the local disk at the default path:
+
+    - Linux: `/var/jfs`
+    - macOS: `$HOME/.juicefs/local`
+    - Windows: `C:/jfs/local`
+
+    Expected output:
+
+    ```
+    2021/12/14 18:26:37.666618 juicefs[40362] <INFO>: Meta address: sqlite3://myjfs.db
+    [xorm] [info]  2021/12/14 18:26:37.667504 PING DATABASE sqlite3
+    2021/12/14 18:26:37.674147 juicefs[40362] <WARNING>: The latency to database is too high: 7.257333ms
+    2021/12/14 18:26:37.675713 juicefs[40362] <INFO>: Data use file:///Users/herald/.juicefs/local/myjfs/
+    2021/12/14 18:26:37.689683 juicefs[40362] <INFO>: Volume is formatted as {Name:myjfs UUID:d5bdf7ea-472c-4640-98a6-6f56aea13982 Storage:file Bucket:/Users/herald/.juicefs/local/ ...}
+    ```
+  </Step>
+  <Step title="Mount the file system">
+    The `juicefs mount` command mounts a file system at a local directory:
+
+    ```bash
+    juicefs mount [command options] META-URL MOUNTPOINT
+    ```
+
+    Mount `myjfs` to `~/jfs`:
+
+    ```bash
+    juicefs mount sqlite3://myjfs.db ~/jfs
+    ```
+
+    <Note>SQLite is a single-file database. Make sure the path to `myjfs.db` is correct. JuiceFS supports both relative and absolute paths.</Note>
+
+    By default, `juicefs mount` runs in the foreground and keeps the terminal busy. To mount in the background as a daemon, add the `-d` flag:
+
+    ```bash
+    juicefs mount sqlite3://myjfs.db ~/jfs -d
+    ```
+  </Step>
+  <Step title="Use the file system">
+    The mount point `~/jfs` behaves like any local directory. You can read and write files using standard tools:
+
+    ```bash
+    # Write a file
+    echo "Hello JuiceFS" > ~/jfs/hello.txt
+
+    # Read it back
+    cat ~/jfs/hello.txt
+
+    # List files
+    ls ~/jfs
+    ```
+
+    Files written to `~/jfs` are split into blocks and stored in the local data directory. Metadata is recorded in `myjfs.db`.
+  </Step>
+  <Step title="Unmount the file system">
+    To unmount the file system:
+
+    ```bash
+    juicefs umount ~/jfs
+    ```
+
+    If the unmount fails with `Device or resource busy`, a process is still accessing the mount point. Find and stop those processes before retrying.
+  </Step>
+</Steps>
+
+## Use object storage as the backend
+
+The local-disk example above is useful for exploring JuiceFS, but object storage is more practical for real workloads. You can keep SQLite as the metadata engine while replacing local storage with a cloud object storage service.
+
+Object storage services like Amazon S3 provide virtually unlimited capacity and are accessible over the network, making them suitable for use with SQLite-based standalone setups.
+
+<Steps>
+  <Step title="Create a bucket and access credentials">
+    In your cloud provider's console:
+
+    1. Create a **bucket** and note its endpoint address.
+    2. Create an **Access Key ID** and **Access Key Secret**.
+
+    For example, with Amazon S3:
+
+    - **Bucket endpoint**: `https://myjfs.s3.us-west-1.amazonaws.com`
+    - **Access Key ID**: `ABCDEFGHIJKLMNopqXYZ`
+    - **Access Key Secret**: `ZYXwvutsrqpoNMLkJiHgfeDCBA`
+  </Step>
+  <Step title="Format the file system with S3">
+    If you already have an `myjfs.db` file from a previous run, delete it first. Then format with object storage options:
+
+    ```bash
+    juicefs format --storage s3 \
+        --bucket https://myjfs.s3.us-west-1.amazonaws.com \
+        --access-key ABCDEFGHIJKLMNopqXYZ \
+        --secret-key ZYXwvutsrqpoNMLkJiHgfeDCBA \
+        sqlite3://myjfs.db myjfs
+    ```
+
+    - `--storage` — the storage type (e.g. `s3`, `oss`, `b2`)
+    - `--bucket` — the bucket endpoint URL
+    - `--access-key` — the object storage access key ID
+    - `--secret-key` — the object storage access key secret
+
+    JuiceFS writes the object storage configuration into `myjfs.db`. You do not need to repeat these options when mounting.
+  </Step>
+  <Step title="Mount and use the file system">
+    Mount exactly as before — the metadata database carries all the storage configuration:
+
+    ```bash
+    juicefs mount sqlite3://myjfs.db ~/jfs
+    ```
+
+    From an application perspective, `~/jfs` appears as a local disk backed by cloud object storage with near-unlimited capacity.
+  </Step>
+</Steps>
+
+<Tip>
+Because all file data is stored in object storage and all metadata is in `myjfs.db`, you can copy `myjfs.db` to another machine with JuiceFS installed and mount the same file system there. SQLite can only be accessed by one process at a time, but this makes it easy to share a file system between machines sequentially.
+
+For concurrent multi-node access, replace SQLite with a network-accessible database such as Redis, PostgreSQL, or MySQL. See [Distributed mode](/getting-started/distributed) for details.
+</Tip>

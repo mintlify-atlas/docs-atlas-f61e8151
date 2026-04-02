@@ -1,0 +1,209 @@
+---
+title: "Directory quotas"
+description: "Set and manage capacity and inode quotas at the file system level or on individual directories using juicefs quota."
+---
+
+JuiceFS supports two levels of storage quota: file system-wide quotas and per-directory quotas. Both types can limit available capacity (in GiB) and the number of available inodes. All quotas are hard limits — writes that exceed the limit return an error immediately.
+
+| Quota type | Error returned when exceeded |
+|------------|------------------------------|
+| File system quota | `ENOSPC` (No space left) |
+| Directory quota | `EDQUOT` (Disk quota exceeded) |
+
+<Note>
+  Quota settings are stored in the metadata engine and shared across all mount points. Each client caches its own usage and syncs with the metadata engine every second. Clients read the latest usage from the metadata engine every 10 seconds, so usage data may briefly be slightly inaccurate across mount points.
+</Note>
+
+## File system quota
+
+By default, JuiceFS reports 1.0 PiB capacity because the underlying object storage is effectively unlimited:
+
+```bash
+$ df -Th | grep juicefs
+JuiceFS:ujfs   fuse.juicefs  1.0P  682M  1.0P    1% /mnt
+```
+
+### Set capacity and inode limits
+
+Set limits when creating a file system with `juicefs format`:
+
+```bash
+# Limit to 100 GiB capacity
+juicefs format --storage minio \
+  --bucket 127.0.0.1:9000/jfs1 \
+  --capacity 100 \
+  $METAURL myjfs
+
+# Limit to 100,000 inodes
+juicefs format --storage minio \
+  --bucket 127.0.0.1:9000/jfs1 \
+  --inodes 100000 \
+  $METAURL myjfs
+
+# Combine both limits: 100 TiB capacity and 100,000 inodes
+juicefs format --storage minio \
+  --bucket 127.0.0.1:9000/jfs1 \
+  --capacity 102400 \
+  --inodes 100000 \
+  $METAURL myjfs
+```
+
+Update limits on an existing file system with `juicefs config`:
+
+```bash
+juicefs config $METAURL --capacity 100
+juicefs config $METAURL --inodes 100000
+```
+
+After setting a capacity quota, `df` reflects the quota rather than the theoretical unlimited size:
+
+```bash
+$ df -Th | grep juicefs
+JuiceFS:ujfs   fuse.juicefs  100G  682M  100G    1% /mnt
+```
+
+<Tip>
+  Clients refresh quota settings from the metadata engine on every heartbeat. The refresh interval is controlled by `--heartbeat` (default: 12 seconds), so other mount points may take up to one heartbeat interval to pick up quota changes.
+</Tip>
+
+## Directory quota
+
+Directory-level quotas are available since JuiceFS v1.1. Use the `juicefs quota` subcommand to manage them.
+
+<Note>
+  Directory quota tracking relies on the mount process. Ensure all writable mount processes are upgraded to v1.1.0 or later before using this feature.
+</Note>
+
+The `quota` subcommand does not require a local mount point. Specify paths relative to the JuiceFS root directory (not local mount paths).
+
+### Subcommands
+
+| Subcommand | Description |
+|------------|-------------|
+| `quota set` | Set or update a quota on a directory, user, or group |
+| `quota get` | Get current quota and usage for a directory, user, or group |
+| `quota list` | List all quotas (directories, users, and groups) |
+| `quota delete` | Remove a quota |
+| `quota check` | Check and optionally repair quota consistency |
+
+### Set a directory quota
+
+```bash
+# Set 1 GiB capacity quota on /test
+$ juicefs quota set $METAURL --path /test --capacity 1
++-------+---------+---------+------+-----------+-------+-------+
+|  Path |   Size  |   Used  | Use% |   Inodes  | IUsed | IUse% |
++-------+---------+---------+------+-----------+-------+-------+
+| /test | 1.0 GiB | 1.6 MiB |   0% | unlimited |   314 |       |
++-------+---------+---------+------+-----------+-------+-------+
+
+# Set 400 inode quota on /test
+$ juicefs quota set $METAURL --path /test --inodes 400
++-------+---------+---------+------+--------+-------+-------+
+|  Path |   Size  |   Used  | Use% | Inodes | IUsed | IUse% |
++-------+---------+---------+------+--------+-------+-------+
+| /test | 1.0 GiB | 1.6 MiB |   0% |    400 |   314 |   78% |
++-------+---------+---------+------+--------+-------+-------+
+
+# Set both capacity and inode quotas at once
+$ juicefs quota set $METAURL --path /test --capacity 10 --inodes 1000
++-------+--------+---------+------+--------+-------+-------+
+|  Path |  Size  |   Used  | Use% | Inodes | IUsed | IUse% |
++-------+--------+---------+------+--------+-------+-------+
+| /test | 10 GiB | 1.6 MiB |   0% |  1,000 |   314 |   31% |
++-------+--------+---------+------+--------+-------+-------+
+```
+
+Set `--capacity 0` or `--inodes 0` to track usage without enforcing a limit:
+
+```bash
+$ juicefs quota set $METAURL --path /test --capacity 0 --inodes 0
++-------+-----------+---------+------+-----------+-------+-------+
+|  Path |    Size   |   Used  | Use% |   Inodes  | IUsed | IUse% |
++-------+-----------+---------+------+-----------+-------+-------+
+| /test | unlimited | 1.6 MiB |      | unlimited |   314 |       |
++-------+-----------+---------+------+-----------+-------+-------+
+```
+
+### Get and list quotas
+
+```bash
+# Get quota and usage for a specific directory
+$ juicefs quota get $METAURL --path /test
+
+# List all directory quotas
+$ juicefs quota list $METAURL
+```
+
+### Delete a quota
+
+```bash
+$ juicefs quota delete $METAURL --path /test
+```
+
+### User and group quotas
+
+In addition to directory quotas, you can set quotas per user ID or group ID:
+
+```bash
+# Set a quota for user ID 1000
+juicefs quota set $METAURL --uid 1000 --capacity 2 --inodes 200
+
+# Set a quota for group ID 100
+juicefs quota set $METAURL --gid 100 --capacity 5 --inodes 500
+
+# Get quota for a user
+juicefs quota get $METAURL --uid 1000
+
+# Delete a group quota
+juicefs quota delete $METAURL --gid 100
+```
+
+## How quotas are enforced
+
+When a write would exceed a directory quota, JuiceFS immediately returns `EDQUOT`. The quota check is performed by the client — each mount point caches usage locally and syncs with the metadata engine once per second.
+
+### Nested quotas
+
+JuiceFS supports quotas on multiple levels of the same directory tree. The client performs a recursive lookup to ensure every level's quota is enforced. A parent directory can have a smaller quota than a child directory — both limits are independently enforced.
+
+### Subdirectory mounts
+
+When you mount a subdirectory using `--subdir` and that directory has a quota, `df` reports the quota as the file system size:
+
+```bash
+# Mount the /test subdirectory (quota: 1 GiB, 400 inodes)
+juicefs mount --subdir /test redis://127.0.0.1:6379/1 /mnt/jfs
+
+$ df -h
+Filesystem      Size  Used Avail Use% Mounted on
+JuiceFS:myjfs   1.0G  1.6M 1023M   1% /mnt/jfs
+
+$ df -i -h
+Filesystem     Inodes IUsed IFree IUse% Mounted on
+JuiceFS:myjfs     400   314    86   79% /mnt/jfs
+```
+
+## Check and repair quota usage
+
+Because usage updates are asynchronous, counters can drift in unusual circumstances such as an unexpected client crash. Use `juicefs quota check` to verify and repair:
+
+```bash
+# Check quota consistency
+$ juicefs quota check $METAURL --path /test
+2023/05/23 15:40:12.704576 juicefs[1638846] <INFO>: quota of /test is consistent [base.go:839]
++-------+--------+---------+------+--------+-------+-------+
+|  Path |  Size  |   Used  | Use% | Inodes | IUsed | IUse% |
++-------+--------+---------+------+--------+-------+-------+
+| /test | 10 GiB | 1.6 MiB |   0% |  1,000 |   314 |   31% |
++-------+--------+---------+------+--------+-------+-------+
+
+# Repair inconsistent quota (if check shows a mismatch)
+$ juicefs quota check $METAURL --path /test --repair
+```
+
+Use `--strict` to force an exact count of directory usage (note: may be slow for very large directories):
+
+```bash
+$ juicefs quota check $METAURL --path /test --strict
+```

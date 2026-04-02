@@ -1,0 +1,217 @@
+---
+title: "Distributed mode"
+description: "Set up JuiceFS for concurrent multi-node access using a network-accessible metadata engine (Redis) and cloud object storage (S3)."
+---
+
+[Standalone mode](/getting-started/standalone) uses SQLite as the metadata engine, which works well for single-machine use or sequential access from multiple machines. However, SQLite is a single-file database — it cannot be accessed by multiple machines at the same time.
+
+For true distributed, concurrent access, JuiceFS needs a **network-accessible metadata engine** such as Redis, PostgreSQL, or MySQL. This guide uses Redis (via Amazon ElastiCache) and Amazon S3.
+
+## How it works
+
+JuiceFS separates data and metadata into two independent services:
+
+- **Data** is stored in object storage (e.g. Amazon S3). Any machine with network access and credentials can reach it.
+- **Metadata** is stored in a network database (e.g. Redis). All nodes connect to the same database to share file system state.
+
+Once the file system is created, any machine with a JuiceFS client and access to both the database and object storage can mount and use it concurrently.
+
+## Supported metadata engines
+
+JuiceFS supports two categories of network databases:
+
+| Category | Databases |
+|---|---|
+| Key-value | Redis, TiKV, etcd, FoundationDB |
+| Relational | PostgreSQL, MySQL, MariaDB |
+
+Redis offers the highest performance as an in-memory database but has weaker durability guarantees than relational databases. PostgreSQL and MySQL are more durable options.
+
+<Note>For Redis, JuiceFS requires `maxmemory-policy` set to `noeviction`. JuiceFS will attempt to set this automatically, but will print a warning if it cannot. See [Redis best practices](https://juicefs.com/docs/community/administration/metadata/redis_best_practices) for production guidance.</Note>
+
+## Setup
+
+<Steps>
+  <Step title="Install JuiceFS on all nodes">
+    Install the JuiceFS client on every machine that will mount the file system. On Linux and macOS:
+
+    ```bash
+    curl -sSL https://d.juicefs.com/install | sh -
+    ```
+
+    For other platforms, see [Installation](/getting-started/installation).
+  </Step>
+  <Step title="Prepare object storage">
+    Create an S3 bucket and access credentials. You'll need:
+
+    - **Bucket endpoint**: `https://myjfs.s3.us-west-1.amazonaws.com`
+    - **Access Key ID**: `ABCDEFGHIJKLMNopqXYZ`
+    - **Access Key Secret**: `ZYXwvutsrqpoNMLkJiHgfeDCBA`
+
+    JuiceFS supports all major object storage providers. See [supported object storage](https://juicefs.com/docs/community/reference/how_to_set_up_object_storage#supported-object-storage) for the full list.
+  </Step>
+  <Step title="Prepare the Redis database">
+    Provision a Redis instance (e.g. Amazon ElastiCache for Redis). You'll need:
+
+    - **Database address**: `myjfs-sh-abc.apse1.cache.amazonaws.com:6379`
+    - **Username** (Redis 6.0+): `tom`
+    - **Password**: `mypassword`
+
+    The Redis connection URL format for JuiceFS is:
+
+    ```
+    redis[s]://[<username>:<password>@]<host>[:<port>]/<db>
+    ```
+
+    <Note>Redis versions below 6.0 do not have a username. Omit `<username>` but keep the colon before the password: `redis://:mypassword@host:6379/1`</Note>
+
+    For example, with the credentials above:
+
+    ```
+    redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1
+    ```
+
+    The `/1` at the end selects logical database number 1. A single Redis instance supports up to 16 logical databases (0–15), each of which can hold one JuiceFS file system.
+
+    <Tip>To avoid exposing credentials in shell history, use the `META_PASSWORD` or `REDIS_PASSWORD` environment variable instead of putting the password in the URL.</Tip>
+  </Step>
+  <Step title="Create the file system">
+    Run `juicefs format` **once** from any node. This registers the file system configuration (object storage credentials, bucket endpoint, etc.) in Redis so all nodes can discover it.
+
+    ```bash
+    juicefs format \
+        --storage s3 \
+        --bucket https://myjfs.s3.us-west-1.amazonaws.com \
+        --access-key ABCDEFGHIJKLMNopqXYZ \
+        --secret-key ZYXwvutsrqpoNMLkJiHgfeDCBA \
+        redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 \
+        myjfs
+    ```
+
+    Expected output:
+
+    ```
+    2021/12/16 16:37:14.264445 juicefs[22290] <INFO>: Meta address: redis://@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1
+    2021/12/16 16:37:14.277632 juicefs[22290] <WARNING>: maxmemory_policy is "volatile-lru", please set it to 'noeviction'.
+    2021/12/16 16:37:14.281432 juicefs[22290] <INFO>: Ping redis: 3.609453ms
+    2021/12/16 16:37:14.527879 juicefs[22290] <INFO>: Data uses s3://myjfs/myjfs/
+    2021/12/16 16:37:14.593450 juicefs[22290] <INFO>: Volume is formatted as {Name:myjfs UUID:4ad0bb86-6ef5-4861-9ce2-a16ac5dea81b Storage:s3 ...}
+    ```
+
+    After formatting, all file system configuration is persisted in Redis. Any node that can reach the Redis instance can mount and use the file system — no additional configuration is needed on those nodes.
+  </Step>
+  <Step title="Mount the file system on each node">
+    On every node that needs access, run `juicefs mount` with the Redis URL:
+
+    ```bash
+    juicefs mount redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 ~/jfs
+    ```
+
+    To mount in the background as a daemon:
+
+    ```bash
+    juicefs mount -d redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 ~/jfs
+    ```
+
+    Using an environment variable for the password:
+
+    ```bash
+    export META_PASSWORD=mypassword
+    juicefs mount -d redis://tom@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 ~/jfs
+    ```
+  </Step>
+  <Step title="Verify the file system">
+    After mounting, run the built-in benchmark to confirm the file system is working correctly:
+
+    ```bash
+    juicefs bench ~/jfs
+    ```
+
+    This writes and reads large and small files (1 large file and 100 small files by default, with concurrency of 1) and reports throughput, latency, and metadata engine access latency.
+
+    <Info>The `juicefs bench` command covers basic functional and performance tests. For comprehensive benchmarking, refer to the [Performance Evaluation Guide](https://juicefs.com/docs/community/benchmark/performance_evaluation_guide).</Info>
+  </Step>
+  <Step title="Unmount the file system">
+    ```bash
+    juicefs umount ~/jfs
+    ```
+
+    If the command reports `Device or resource busy`, a process is still accessing the mount point. Identify it (e.g. with `lsof`) and stop it before retrying.
+
+    <Warning>Force-unmounting with `--force` or `-f` may cause file corruption and data loss. Only use it if you are certain no writes are in progress.</Warning>
+
+    ```bash
+    juicefs umount --force ~/jfs
+    ```
+  </Step>
+</Steps>
+
+## Production considerations
+
+### Data consistency
+
+JuiceFS provides **close-to-open consistency**. When multiple clients write to the same file concurrently, changes made by one client are not immediately visible to others. Once the writing client closes the file, any client that reopens it — on the same node or a different one — is guaranteed to see the latest data.
+
+### Caching
+
+Because object storage is a network service, access latency is unavoidable. JuiceFS includes a local cache layer that is enabled by default. It asynchronously caches data from object storage to local disk, reducing read latency on frequently accessed files.
+
+By default, JuiceFS allocates 100 GiB of cache in `$HOME/.juicefs/cache` or `/var/jfsCache`. You can adjust the cache directory and size at mount time:
+
+```bash
+juicefs mount \
+    --background \
+    --cache-dir /mycache \
+    --cache-size 512000 \
+    redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 \
+    ~/jfs
+```
+
+- `--cache-dir` — path to the local cache directory (JuiceFS must have read/write access)
+- `--cache-size` — cache size in MiB (512000 MiB = 500 GiB in this example)
+
+<Tip>For best performance, place the cache directory on a fast local SSD.</Tip>
+
+### Auto-mount on boot
+
+On Linux, use `--update-fstab` to configure automatic mounting at boot time. This adds an entry to `/etc/fstab` and creates a symlink at `/sbin/mount.juicefs`.
+
+<Note>This feature requires JuiceFS version 1.1.0 or above.</Note>
+
+```bash
+sudo juicefs mount --update-fstab --max-uploads=50 --writeback --cache-size 204800 \
+    redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 \
+    /mnt/jfs
+```
+
+Verify the `/etc/fstab` entry:
+
+```bash
+grep /mnt/jfs /etc/fstab
+```
+
+Expected output:
+
+```
+redis://tom:mypassword@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 /mnt/jfs juicefs _netdev,max-uploads=50,writeback,cache-size=204800 0 0
+```
+
+For more details, see [Mount JuiceFS at boot time](https://juicefs.com/docs/community/administration/mount_at_boot).
+
+### Using passwords securely
+
+Avoid putting passwords directly in the Redis URL when running commands in shared environments. Use environment variables instead:
+
+<CodeGroup>
+
+```bash META_PASSWORD environment variable
+export META_PASSWORD=mypassword
+juicefs mount -d redis://tom@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 ~/jfs
+```
+
+```bash Password from a file
+export META_PASSWORD_FILE=/secret/mypassword.txt
+juicefs mount -d redis://tom@myjfs-sh-abc.apse1.cache.amazonaws.com:6379/1 ~/jfs
+```
+
+</CodeGroup>

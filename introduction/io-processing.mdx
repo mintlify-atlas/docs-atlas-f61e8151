@@ -1,0 +1,175 @@
+---
+title: "How JuiceFS processes I/O"
+description: "A detailed walkthrough of how JuiceFS handles reads and writes: the client buffer, chunking and slicing, block uploads, prefetching, and the caching layers."
+---
+
+JuiceFS splits I/O at multiple levels to maximize throughput for object storage while maintaining low write latency for applications. This page explains the full read and write paths through the system.
+
+<Note>
+  This page covers the internal mechanics of I/O processing. For a conceptual overview of chunks, slices, and blocks, see [Architecture](/introduction/architecture).
+</Note>
+
+## Write path
+
+<Steps>
+  <Step title="Application writes data to the client buffer">
+    When an application writes to a JuiceFS mount point, the data is immediately committed to the **client buffer** in memory. The write returns to the application as soon as the data lands in the buffer — typically within a few microseconds.
+
+    The client buffer is organized by chunks (64 MiB each). Within a chunk, writes create or extend **slices**:
+    - If the new data does not overlap or adjoin any existing slice, a new slice is created.
+    - If the new data overlaps or adjoins an existing slice, the affected slice is updated in place.
+
+    Write latency stays low because the application never waits for object storage — it only waits for memory.
+  </Step>
+  <Step title="Slices are split into blocks and uploaded">
+    A **flush** operation triggers the actual upload to object storage. Flush is called:
+    - Explicitly by the application (e.g., `fsync` or closing a file)
+    - Automatically by the JuiceFS client when a slice reaches its size limit or has been in the buffer too long
+
+    During flush, each slice is divided into **blocks** of up to 4 MiB. The blocks are uploaded to object storage concurrently using multiple threads, maximizing write throughput. The default maximum upload concurrency is 20 (configurable with `--max-uploads`).
+
+    Small files (smaller than one block) are uploaded as a single object whose size equals the file size.
+  </Step>
+  <Step title="Metadata is updated">
+    After the blocks are successfully uploaded, the JuiceFS client updates the metadata engine with the new slice information — specifically, which blocks correspond to which byte ranges of the file.
+
+    For sequential writes, this results in a single metadata transaction per chunk flush (one metadata update for 16 block uploads when using the defaults of 64 MiB chunks and 4 MiB blocks).
+  </Step>
+</Steps>
+
+### Sequential writes
+
+Sequential writes are the most efficient pattern. The client maintains a single continuously growing slice per chunk. When the chunk is full, a single flush uploads all 16 blocks (16 × 4 MiB = 64 MiB) in parallel and records one metadata transaction.
+
+The benchmark below shows the I/O statistics for a sequential 1 GiB write with 1 MiB I/O sizes:
+
+- Average object storage write size: **4 MiB** (the default block size)
+- Metadata-to-upload ratio: **1:16** (one metadata update per 16 block uploads = one chunk flush)
+- Average FUSE layer request size: **128 KiB** (the default FUSE request size limit)
+
+### Random writes
+
+JuiceFS fully supports random writes, including mmap-based random writes.
+
+Because most object storage services do not support in-place edits, JuiceFS never downloads a block to modify it. Instead, random writes create new slices. The new blocks are uploaded to object storage, and the new slice is appended to the slice list for the affected chunk. During reads, the client assembles the current state of the file from the most recently written slice at each position.
+
+<Warning>
+  Frequent random writes on large files produce many small slices and small blocks (smaller than 4 MiB). This increases metadata transaction frequency and can degrade both read and write performance. JuiceFS automatically triggers compaction when the slice count in a chunk exceeds the limit. You can also trigger it manually with `juicefs gc --compact`.
+</Warning>
+
+### Client buffer behavior
+
+The client buffer is only released after its contents have been successfully uploaded to object storage. Under high write concurrency, if the upload speed cannot keep up with the write speed, the buffer fills up and the client introduces a **10 ms delay** per write to slow the producer.
+
+If buffer usage exceeds **twice the configured threshold**, new writes are completely suspended until the buffer drains.
+
+To avoid write stalls:
+- Increase `--buffer-size` (default: 300 MiB) if you have available memory
+- Increase `--max-uploads` (default: 20) to improve upload throughput
+
+```bash
+juicefs mount redis://localhost/1 /mnt/jfs \
+  --buffer-size 1024 \
+  --max-uploads 50
+```
+
+### Writeback mode (client write cache)
+
+For workloads where strict consistency and durability are not the top priority, you can enable **writeback mode**. In this mode, flush operations return immediately after writing data to the local cache directory. The actual upload to object storage happens asynchronously in the background.
+
+<Warning>
+  With writeback mode enabled, data in the local cache that has not yet been uploaded to object storage will be lost if the host fails. Only enable this mode when you can tolerate potential data loss.
+</Warning>
+
+## Read path
+
+<Steps>
+  <Step title="Locate the relevant blocks">
+    When an application reads from a JuiceFS file, the client queries the metadata engine for the chunk and slice layout of the requested byte range. The metadata tells the client which blocks in object storage contain the requested data and what the valid byte range within each block is.
+  </Step>
+  <Step title="Check the local cache">
+    Before fetching from object storage, the client checks the local block cache. If the required block is cached, the data is served directly from disk — with latency comparable to a local file system.
+
+    Small files written through JuiceFS are automatically cached during the write process, so subsequent reads of those files are always served from cache.
+  </Step>
+  <Step title="Fetch from object storage and prefetch">
+    For blocks not in the local cache, the client issues a `GetObject` request to object storage. By default, the client reads the entire block (not just the requested range), stores it in the local cache, and serves the requested portion to the application.
+
+    Simultaneously, the client **prefetches** the next blocks in the sequence (controlled by `--prefetch`). Prefetched blocks are written to the local cache directory, so sequential reads after the first block are served directly from cache.
+  </Step>
+</Steps>
+
+### Sequential reads
+
+Prefetching makes sequential reads extremely efficient. After the first block fetch, all subsequent blocks in a sequential scan are already present in the local cache by the time they are requested.
+
+### Random reads
+
+Prefetching is less effective for random reads on large files, because prefetched blocks are unlikely to be used before they are evicted from cache. This can cause read amplification (fetching 4 MiB to serve a small random read) and frequent cache eviction.
+
+For random read workloads, consider:
+
+<Tabs>
+  <Tab title="Disable prefetching">
+    Disabling prefetching avoids downloading unnecessary data. The client will only fetch the exact range requested.
+
+    ```bash
+    juicefs mount redis://localhost/1 /mnt/jfs --prefetch=0
+    ```
+  </Tab>
+  <Tab title="Increase cache size">
+    A large enough cache stores the entire working set locally, making random reads as fast as local disk access after the initial warm-up.
+
+    ```bash
+    juicefs mount redis://localhost/1 /mnt/jfs \
+      --cache-size 102400  # 100 GiB
+    ```
+  </Tab>
+  <Tab title="Disable cache entirely">
+    If you have a high-performance object storage service with low latency (for example, an object storage endpoint in the same data center), disabling the cache eliminates cache management overhead and ensures every read reflects the latest data.
+
+    ```bash
+    juicefs mount redis://localhost/1 /mnt/jfs --cache-size=0
+    ```
+  </Tab>
+</Tabs>
+
+## Caching layers
+
+JuiceFS has two distinct caching layers:
+
+### Metadata cache
+
+The client caches file system metadata locally to reduce round-trips to the metadata engine. By default, JuiceFS uses strong consistency semantics — the cache is always coherent with the metadata engine.
+
+You can configure more aggressive metadata caching to improve metadata throughput at the cost of some consistency. See [Cache configuration](/guides/cache) for details.
+
+### Block cache (disk cache)
+
+Blocks fetched from object storage are stored in the local block cache directory (`--cache-dir`, default: `/var/jfsCache`). The cache operates as an LRU (least recently used) eviction cache bounded by `--cache-size`.
+
+<CardGroup cols={2}>
+  <Card title="Write caching" icon="pen-to-square">
+    Small files (smaller than one block) written through JuiceFS are simultaneously written to the block cache during the upload process, so future reads are served instantly from cache.
+  </Card>
+  <Card title="Read caching" icon="eye">
+    Blocks fetched from object storage are written to cache (including prefetched blocks). Repeated reads of the same block are served from cache without a network round-trip.
+  </Card>
+</CardGroup>
+
+<Tip>
+  Use `juicefs stats <mount-point>` to view real-time metrics including buffer usage (`usage.buf`), cache hit rates, and object storage operation throughput. This is the primary tool for diagnosing I/O performance issues.
+</Tip>
+
+## Key configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| `--buffer-size` | 300 MiB | Size of the in-memory write buffer. Increase for high-concurrency writes. |
+| `--max-uploads` | 20 | Maximum concurrent block uploads. Increase to improve upload throughput. |
+| `--prefetch` | 1 | Number of blocks to prefetch during sequential reads. Set to 0 to disable. |
+| `--cache-size` | 102400 MiB | Maximum size of the local block cache. Set to 0 to disable. |
+| `--cache-dir` | `/var/jfsCache` | Directory for the local block cache. |
+| `--writeback` | false | Enable asynchronous writeback mode (reduced durability). |
+
+See [CLI reference](/reference/command-reference) for the complete list of mount options.

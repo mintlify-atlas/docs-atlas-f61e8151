@@ -1,97 +1,103 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "JuiceFS Documentation"
+description: "JuiceFS is an open-source, high-performance distributed POSIX file system built for the cloud — store data in object storage, metadata in your database of choice."
 ---
 
-## Setting up
+JuiceFS gives you a fully POSIX-compatible file system backed by object storage (Amazon S3, Google Cloud Storage, Azure Blob, and 40+ more) with metadata stored in databases like Redis, MySQL, or TiKV. Mount it on thousands of servers simultaneously, access it from Kubernetes, Hadoop, or any POSIX application — without changing a line of code.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/getting-started/installation">
+    Install JuiceFS and create your first file system in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Architecture" icon="diagram-project" href="/introduction/architecture">
+    Understand how JuiceFS separates data and metadata storage.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Kubernetes CSI Driver" icon="layer-group" href="/deployment/kubernetes">
+    Use JuiceFS as persistent storage for Kubernetes pods.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="CLI Reference" icon="terminal" href="/reference/command-reference">
+    Explore all commands, flags, and options.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Get started
 
-Everything you need to create world-class documentation.
+<Steps>
+  <Step title="Install JuiceFS">
+    Download the pre-built binary for your platform or build from source.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+    ```bash
+    # Linux x86_64
+    curl -sSL https://d.juicefs.com/install | sh -
+    ```
+  </Step>
+  <Step title="Set up a metadata engine">
+    JuiceFS requires a database to store file system metadata. Redis is the most popular choice for high-performance workloads.
 
-## Need inspiration?
+    ```bash
+    # Example: start Redis with Docker
+    docker run -d --name redis -p 6379:6379 redis
+    ```
+  </Step>
+  <Step title="Create your file system">
+    Format a new JuiceFS file system backed by your object storage and metadata engine.
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    ```bash
+    juicefs format \
+      --storage s3 \
+      --bucket https://mybucket.s3.amazonaws.com \
+      --access-key AKIAIOSFODNN7EXAMPLE \
+      --secret-key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY \
+      redis://localhost/1 \
+      myjuicefs
+    ```
+  </Step>
+  <Step title="Mount and use">
+    Mount the file system and start reading and writing files as if it were a local disk.
+
+    ```bash
+    juicefs mount redis://localhost/1 /mnt/jfs
+    ls /mnt/jfs
+    ```
+  </Step>
+</Steps>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="POSIX Compatible" icon="check-circle">
+    Works with any POSIX application without code changes. Passes all 8,813 pjdfstest compatibility tests.
+  </Card>
+  <Card title="Cloud-Native" icon="cloud">
+    Native Kubernetes CSI Driver, Docker volume support, and S3-compatible gateway interface.
+  </Card>
+  <Card title="Strong Consistency" icon="shield-check">
+    Changes are immediately visible on all nodes — no eventual consistency surprises.
+  </Card>
+  <Card title="High Performance" icon="bolt">
+    Millisecond latency with nearly unlimited throughput, local disk caching, and data compression.
+  </Card>
+  <Card title="Flexible Metadata" icon="database">
+    Choose your metadata engine: Redis, MySQL, PostgreSQL, TiKV, SQLite, and more.
+  </Card>
+  <Card title="40+ Object Storage Backends" icon="server">
+    S3, GCS, Azure Blob, Aliyun OSS, Ceph, MinIO, and dozens more supported out of the box.
+  </Card>
+</CardGroup>
+
+## Explore by use case
+
+<CardGroup cols={2}>
+  <Card title="Big Data & Hadoop" icon="chart-bar" href="/deployment/hadoop">
+    Use JuiceFS as an HDFS-compatible storage backend for Spark, Hive, and Presto.
+  </Card>
+  <Card title="Machine Learning" icon="brain" href="/guides/cache">
+    Speed up ML workloads with aggressive local caching and shared dataset access.
+  </Card>
+  <Card title="Data Sync & Backup" icon="arrows-rotate" href="/guides/sync">
+    Sync data between storage systems and create reliable backup pipelines.
+  </Card>
+  <Card title="Monitoring & Operations" icon="chart-line" href="/administration/monitoring">
+    Prometheus metrics, Grafana dashboards, and built-in diagnostic tools.
+  </Card>
+</CardGroup>

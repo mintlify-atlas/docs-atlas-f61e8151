@@ -1,0 +1,355 @@
+---
+title: "Troubleshooting"
+description: "Diagnose and fix common JuiceFS issues using logs, debug commands, access logs, and performance profiling tools."
+---
+
+This page covers how to collect diagnostic information, enable debug logging, and resolve frequently encountered issues with JuiceFS.
+
+## Collect diagnostics with `juicefs debug`
+
+The `juicefs debug` command automatically collects information about a mounted file system and saves it to a local directory:
+
+```bash
+juicefs debug /mnt/jfs
+```
+
+It collects:
+
+1. JuiceFS version
+2. Operating system and kernel version
+3. Contents of the `.config` internal file at the mount point
+4. Contents of the `.stats` internal file (recorded twice, 5 seconds apart)
+5. Command-line parameters used for mounting
+6. Go pprof profiles (goroutine stacks, heap, CPU, trace)
+7. JuiceFS logs (last 5,000 lines by default)
+
+Output is saved in a timestamped directory and zipped:
+
+```
+./debug
+└── tmp-test1-20230609104324
+    ├── config.txt
+    ├── juicefs.log
+    ├── pprof/
+    │   ├── juicefs.allocs.pb.gz
+    │   ├── juicefs.goroutine.stack.txt
+    │   ├── juicefs.heap.pb.gz
+    │   ├── juicefs.profile.30s.pb.gz
+    │   └── juicefs.trace.5s.pb.gz
+    ├── stats.5s.txt
+    ├── stats.txt
+    └── system-info.log
+└── tmp-test1-20230609104324.zip
+```
+
+Share the `.zip` file when reporting issues.
+
+## Enable debug logging
+
+JuiceFS log levels follow this order of severity: `DEBUG < INFO < WARNING < ERROR < FATAL`. Debug logs are not enabled by default.
+
+### FUSE mount point
+
+When mounted with `-d` (background mode), logs are written to both the system log and a local file:
+
+- Root user: `/var/log/juicefs.log`
+- Non-root user: `$HOME/.juicefs/juicefs.log`
+
+To enable debug logging, add `--debug` to the mount command:
+
+```bash
+juicefs mount redis://127.0.0.1:6379/1 /mnt/jfs --debug -d
+```
+
+Read the log file:
+
+```bash
+tail -n 100 /var/log/juicefs.log
+```
+
+Filter for errors only:
+
+```bash
+grep '<ERROR>' /var/log/juicefs.log
+```
+
+Filter system logs on different distributions:
+
+```bash
+# Debian/Ubuntu
+cat /var/log/syslog | grep 'juicefs'
+
+# CentOS/RHEL
+cat /var/log/messages | grep 'juicefs'
+
+# macOS
+syslog | grep 'juicefs'
+```
+
+### S3 Gateway
+
+The S3 Gateway runs in the foreground; logs appear directly in the terminal output. For Kubernetes deployments, retrieve logs from the pod:
+
+```bash
+kubectl logs <s3-gateway-pod>
+```
+
+### Hadoop Java SDK
+
+JuiceFS logs are mixed into the logs of the hosting process (e.g., Spark executor). Filter by the keyword `juicefs` (case-insensitive).
+
+## Access log
+
+Each JuiceFS client maintains an `.accesslog` file in the root of the mount point. It records every file system operation with timestamp, user/group/process IDs, operation type, parameters, result, and duration.
+
+```bash
+cat /mnt/jfs/.accesslog
+```
+
+Example output:
+
+```
+2021.01.15 08:26:11.003330 [uid:0,gid:0,pid:4403] write (17669,8666,4993160): OK <0.000010>
+2021.01.15 08:26:11.003473 [uid:0,gid:0,pid:4403] write (17675,198,997439): OK <0.000014>
+```
+
+Use `juicefs profile` to visualize access log data instead of reading it directly. See [Status Check & Maintenance](/administration/status-check) for details.
+
+## Performance checklist
+
+Before filing a bug, work through these checks:
+
+- Run `juicefs stats /mnt/jfs` and watch for high `meta lat` (slow metadata engine) or sustained `object get` bandwidth (cache miss).
+- Check `juicefs stats /mnt/jfs -l 1` for transaction retry counts (`retry` column under `meta`). High retries indicate metadata engine contention.
+- Compare `object.get` traffic against `fuse.read` bandwidth using `juicefs stats` to estimate read amplification.
+- Review the access log with `juicefs profile /mnt/jfs` to identify slow operations by type.
+
+## Common issues
+
+<AccordionGroup>
+  <Accordion title="Volume format error: cannot update volume">
+    Running `juicefs format` on a metadata URL that already has a formatted volume produces:
+
+    ```
+    cannot update volume XXX from XXX to XXX
+    ```
+
+    Clean up the metadata engine and run `juicefs format` again on an empty database.
+  </Accordion>
+
+  <Accordion title="Invalid Redis URL: ERR wrong number of arguments for 'auth' command">
+    Redis versions below 6.0.0 do not support the `username` field in the URL. Remove the username from the Redis connection string:
+
+    ```
+    # Incorrect (fails on Redis < 6.0.0)
+    redis://username:password@host:6379/1
+
+    # Correct
+    redis://:password@host:6379/1
+    ```
+  </Accordion>
+
+  <Accordion title="Redis Sentinel: NOAUTH Authentication required">
+    When using Redis Sentinel mode, if the Sentinel instance has a password, you must pass it separately via the `SENTINEL_PASSWORD` environment variable. The password in the metadata URL connects to the Redis server, not to Sentinel:
+
+    ```bash
+    export SENTINEL_PASSWORD=your-sentinel-password
+    juicefs mount redis+sentinel://... /mnt/jfs
+    ```
+  </Accordion>
+
+  <Accordion title="Mount fails with Docker bind mounts: mkdir XXX: file exists">
+    When `juicefs mount` is run by a non-root user, Docker daemon may not have permission to access the resulting directory. Solutions:
+
+    - Run `juicefs mount` as root.
+    - Add `allow_other` to both the FUSE config file and the mount command.
+  </Accordion>
+
+  <Accordion title="fuse: exec: '/bin/fusermount': no such file or directory">
+    This error occurs when a non-root user attempts to mount and the `fusermount` binary is missing. Install the `fuse` package:
+
+    ```bash
+    # Debian/Ubuntu
+    apt-get install fuse
+
+    # CentOS/RHEL
+    yum install fuse
+    ```
+
+    Alternatively, run `juicefs mount` as root.
+  </Accordion>
+
+  <Accordion title="fuse: fork/exec /usr/bin/fusermount: permission denied">
+    `fusermount` exists but the current user lacks execute permission. Check permissions:
+
+    ```bash
+    ls -l /usr/bin/fusermount
+    ```
+
+    If only root and the `fuse` group can execute it, add your user to the `fuse` group, or run `juicefs mount` as root.
+  </Accordion>
+
+  <Accordion title="Slow uploads / flush timeout after waited 8m0s">
+    These errors indicate that JuiceFS cannot upload data to object storage fast enough:
+
+    ```
+    <INFO>: slow request: PUT chunks/0/0/1_0_4194304 (%!s(<nil>), 20.512s)
+    <ERROR>: flush 9902558 timeout after waited 8m0s
+    ```
+
+    For low-bandwidth environments:
+
+    - Reduce upload concurrency: `--max-uploads=1`
+    - Reduce buffer size: `--buffer-size=64`
+    - Increase timeouts: `--get-timeout` and `--put-timeout`
+    - Disable background jobs on low-bandwidth clients: `--no-bgjob`
+  </Accordion>
+
+  <Accordion title="WARNING: fail to read sliceId ... NoSuchKey">
+    ```
+    <WARNING>: fail to read sliceId 1771585458 (off:4194304, size:4194304, clen: 37746372): get chunks/0/0/1_0_4194304: oss: service returned error: StatusCode=404, ErrorCode=NoSuchKey
+    ```
+
+    If this warning appears but is **not accompanied by `input/output error`**, it is safe to ignore. JuiceFS will retry automatically. The warning typically means:
+
+    - A compaction operation changed block relationships while another client was reading.
+    - A client write cache upload is still in progress on a slow connection.
+  </Accordion>
+
+  <Accordion title="Read amplification: object storage traffic much higher than read speed">
+    JuiceFS prefetches entire 4 MiB blocks when reading at any position. For workloads that do random small reads on large files, this causes significant read amplification.
+
+    Diagnose using the access log:
+
+    ```bash
+    # Capture access log for 30 seconds
+    cat /mnt/jfs/.accesslog | grep -v "^#$" >> access.log
+
+    # Check if most operations are reads
+    grep "read (" access.log | wc -l
+
+    # Track a specific file by inode
+    grep "read (148153116," access.log
+    ```
+
+    If the offsets jump significantly between reads (indicating random access), disable prefetch:
+
+    ```bash
+    juicefs mount ... --prefetch 0 /mnt/jfs
+    ```
+  </Accordion>
+
+  <Accordion title="High memory usage">
+    JuiceFS Client memory usage is primarily driven by buffer size. To reduce it:
+
+    - Lower `--buffer-size` (e.g., `--buffer-size=128`). Note that this reduces read/write throughput.
+    - Decrease the Go GC threshold: `export GOGC=50` (increases GC frequency, raises CPU usage).
+    - If using Ceph RADOS as data storage, replace glibc with TCMalloc for more efficient off-heap memory management.
+  </Accordion>
+
+  <Accordion title="Cannot unmount: target is busy">
+    ```
+    # Linux
+    umount: /jfs: target is busy.
+    ```
+
+    Find and close the processes using the mount point:
+
+    ```bash
+    lsof /jfs
+    ```
+
+    Force-close the FUSE connection (Linux only):
+
+    ```bash
+    echo 1 > /sys/fs/fuse/connections/[device-number]/abort
+    ```
+
+    If you need to unmount immediately without waiting for processes:
+
+    ```bash
+    juicefs umount --force /jfs
+    ```
+
+    On Linux, `--force` translates to `umount --lazy`: the file system is detached but open file descriptors remain valid until closed. On macOS, it translates to `umount -f`, which immediately closes open files.
+  </Accordion>
+
+  <Accordion title="JuiceFS fails to mount after system reboot (Alpine Linux)">
+    Minimal Linux distributions such as Alpine may lack the `netmount` package, which is required for network file systems to mount automatically at boot via `/etc/fstab`.
+
+    Install and enable `netmount`:
+
+    ```bash
+    apk add openrc
+    rc-update add netmount boot
+    rc-service netmount start
+    ```
+  </Accordion>
+
+  <Accordion title="Compile error: signal: killed or GLIBC version not found">
+    Compiling JuiceFS requires GCC 5.4 or higher. If you see `signal: killed`, upgrade your GCC version.
+
+    If the binary was built on a different system and you see:
+
+    ```
+    juicefs: /lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.28' not found
+    ```
+
+    Recompile JuiceFS from source in your runtime environment:
+
+    ```bash
+    # Check glibc version
+    ldd --version
+
+    # Recompile
+    git clone https://github.com/juicedata/juicefs.git
+    cd juicefs
+    make
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Runtime profiling with pprof
+
+JuiceFS listens on a local TCP port for pprof data. Find the port from the mount point's `.config` file:
+
+```bash
+cat /mnt/jfs/.config | grep 'DebugAgent'
+# "DebugAgent": "127.0.0.1:6064"
+```
+
+The default port range is 6060–6099. Once you have the port:
+
+```bash
+# Goroutine stack
+curl 'http://localhost:6064/debug/pprof/goroutine?debug=1' > goroutine.txt
+
+# 30-second CPU profile
+curl 'http://localhost:6064/debug/pprof/profile?seconds=30' > cpu.pb.gz
+
+# Heap allocation
+curl 'http://localhost:6064/debug/pprof/heap' > heap.pb.gz
+```
+
+Analyze with `go tool pprof`:
+
+```bash
+go tool pprof 'http://localhost:6064/debug/pprof/profile?seconds=30'
+```
+
+Export to PDF (requires Graphviz):
+
+```bash
+go tool pprof -pdf 'http://localhost:6064/debug/pprof/heap' > heap.pdf
+```
+
+## Continuous profiling with Pyroscope
+
+JuiceFS supports [Pyroscope](https://github.com/pyroscope-io/pyroscope) for continuous CPU and memory profiling. Metrics are pushed every 10 seconds.
+
+```bash
+export PYROSCOPE_AUTH_TOKEN=xxxxxxxxxxxxxxxx
+juicefs mount --pyroscope http://localhost:4040 redis://localhost /mnt/jfs
+```
+
+The `--pyroscope` flag is also supported by other commands such as `juicefs dump`.

@@ -1,0 +1,203 @@
+---
+title: "Architecture"
+description: "JuiceFS separates data and metadata into three independent components: the JuiceFS client, an object storage backend, and a metadata engine."
+---
+
+JuiceFS has a three-part architecture. Each component is independently scalable and replaceable, which is the foundation of the system's flexibility and performance.
+
+```mermaid
+flowchart LR
+    Client["JuiceFS Client\n(FUSE / SDK / CSI / Gateway)"]
+    Meta["Metadata Engine\n(Redis, MySQL, TiKV, …)"]
+    Data["Data Storage\n(S3, GCS, Azure Blob, …)"]
+
+    Client <-->|"file metadata\n(names, sizes, mappings)"| Meta
+    Client <-->|"file data\n(blocks up to 4 MiB)"| Data
+```
+
+## The three components
+
+### JuiceFS client
+
+The JuiceFS client is the central coordinator. It handles all file I/O, manages background tasks like compaction and trash expiration, and translates file system operations into object storage reads/writes and metadata engine transactions.
+
+The client exposes several access interfaces:
+
+<CardGroup cols={2}>
+  <Card title="FUSE mount" icon="hard-drive">
+    Mount a JuiceFS file system on any Linux or macOS host. The file system appears as a standard local directory — any application that reads or writes files works without modification.
+  </Card>
+  <Card title="Hadoop Java SDK" icon="database">
+    A fully Hadoop-compatible Java SDK replaces HDFS, giving Spark, Hive, Presto, and other Hadoop ecosystem tools cost-effective and elastic storage.
+  </Card>
+  <Card title="Kubernetes CSI Driver" icon="layer-group">
+    Provides persistent, shared storage for Kubernetes pods. Applications become stateless while retaining full access to shared data across nodes and namespaces.
+  </Card>
+  <Card title="S3 Gateway" icon="cloud">
+    Exposes a JuiceFS file system through an S3-compatible HTTP API. Use AWS CLI, s3cmd, MinIO client, or any S3 SDK to read and write the file system.
+  </Card>
+  <Card title="Python SDK" icon="code">
+    For environments where FUSE mounting is not feasible, the Python SDK provides direct file system access from within a Python process. It natively implements fsspec for integration with frameworks like Ray.
+  </Card>
+  <Card title="WebDAV server" icon="globe">
+    Access and manage JuiceFS files using any WebDAV client over HTTP, including desktop file managers and command-line tools.
+  </Card>
+</CardGroup>
+
+### Data storage
+
+File data is split into fixed-size blocks and written directly to object storage. JuiceFS supports virtually all object storage services, including self-hosted solutions.
+
+<Tabs>
+  <Tab title="Public cloud">
+    | Provider | Service |
+    |---|---|
+    | Amazon Web Services | S3 |
+    | Google Cloud | Cloud Storage |
+    | Microsoft Azure | Blob Storage |
+    | Alibaba Cloud | Object Storage Service (OSS) |
+    | Tencent Cloud | Cloud Object Storage (COS) |
+    | Qiniu Cloud | Kodo |
+  </Tab>
+  <Tab title="Self-hosted">
+    | Solution | Notes |
+    |---|---|
+    | MinIO | S3-compatible, commonly used in on-premises deployments |
+    | Ceph RGW | S3/Swift-compatible interface for Ceph clusters |
+    | OpenStack Swift | Native Swift API support |
+    | Local disk | Suitable for development or single-node setups |
+    | HDFS | Store blocks in an existing Hadoop cluster |
+  </Tab>
+</Tabs>
+
+<Tip>
+  Any S3-compatible service can be used with JuiceFS, even if it is not listed explicitly. Set the endpoint URL and credentials in the same way as Amazon S3.
+</Tip>
+
+### Metadata engine
+
+The metadata engine stores all file system metadata, including:
+
+- **File system metadata**: file names, sizes, permissions, ownership, creation and modification timestamps, directory structure, symbolic links, and file locks.
+- **JuiceFS-specific metadata**: the mapping between logical file positions (chunks and slices) and the physical blocks stored in object storage, reference counts, active client sessions, and compaction state.
+
+<CardGroup cols={2}>
+  <Card title="Redis" icon="bolt">
+    In-memory key-value store. Recommended for high-performance, low-latency workloads. Redis Cluster is supported since JuiceFS v1.0.0 Beta3.
+  </Card>
+  <Card title="TiKV" icon="network-wired">
+    Distributed transactional key-value store. Suitable for large-scale deployments that require horizontal metadata scalability without a single point of failure.
+  </Card>
+  <Card title="MySQL / MariaDB" icon="database">
+    Reliable relational databases well-suited for production deployments with existing MySQL infrastructure. MariaDB is fully supported as a drop-in replacement.
+  </Card>
+  <Card title="PostgreSQL" icon="database">
+    Full-featured open-source relational database. A good choice when you already operate PostgreSQL in production.
+  </Card>
+  <Card title="SQLite" icon="file">
+    Embedded, serverless database. Ideal for development, testing, and single-node deployments where simplicity is more important than performance or scalability.
+  </Card>
+  <Card title="More engines" icon="plus">
+    The list of supported engines continues to grow. Open an issue on GitHub to request support for an additional database.
+  </Card>
+</CardGroup>
+
+## How JuiceFS stores files
+
+Traditional file systems store both data and metadata on local disks. JuiceFS formats data before storage, writing it to object storage in a structured hierarchy of chunks, slices, and blocks.
+
+### Chunks
+
+Every file is divided into logical **chunks** of up to 64 MiB each. Chunks serve as the unit for lookup and positioning — all reads and writes are located based on their offset within the file, then mapped to the corresponding chunk.
+
+<Note>
+  The chunk boundary of a file is fixed as long as the file's total length does not change, regardless of how many writes or modifications the file undergoes. This predictable structure enables efficient parallel I/O.
+</Note>
+
+### Slices
+
+Within each chunk, the actual write operations produce **slices**. A slice represents a single continuous write and always belongs to exactly one chunk — it cannot span a chunk boundary, so its maximum length is 64 MiB.
+
+- For a file written in one sequential pass, each chunk contains exactly one slice.
+- For a file built through multiple appends or random writes, a chunk may contain multiple slices, some of which may overlap.
+
+When reading a file, JuiceFS always reads the **most recently written slice** for each byte position, so you always see the current state of the file regardless of how many overlapping slices exist underneath.
+
+### Blocks
+
+When a slice is flushed to object storage, it is split into **blocks** of up to 4 MiB each. Blocks are the physical unit of storage — each block becomes one object in your storage bucket.
+
+Splitting slices into multiple blocks enables multi-threaded concurrent uploads, which maximizes write throughput to the object storage.
+
+```mermaid
+flowchart TD
+    File["File (any size)"]
+    C1["Chunk 0\n(up to 64 MiB)"]
+    C2["Chunk 1\n(up to 64 MiB)"]
+    C3["Chunk 2\n(up to 64 MiB)"]
+    S1["Slice"]
+    S2["Slice"]
+    S3["Slice"]
+    B1["Block (≤4 MiB)"]
+    B2["Block (≤4 MiB)"]
+    B3["Block (≤4 MiB)"]
+    B4["Block (≤4 MiB)"]
+    ObjStore["Object Storage\n(S3, GCS, etc.)"]
+
+    File --> C1
+    File --> C2
+    File --> C3
+    C1 --> S1
+    C2 --> S2
+    C3 --> S3
+    S1 --> B1
+    S1 --> B2
+    S2 --> B3
+    S3 --> B4
+    B1 --> ObjStore
+    B2 --> ObjStore
+    B3 --> ObjStore
+    B4 --> ObjStore
+```
+
+### What you see in object storage
+
+After writing a file to JuiceFS, you will not find the original file in your storage bucket. Instead, the bucket contains:
+
+- A `chunks/` directory
+- A series of numerically named directories and files (the individual blocks)
+
+The mapping between these blocks and the original files — including file names, sizes, chunk/slice structure, and all other attributes — is stored entirely in the metadata engine.
+
+<Warning>
+  Do not manually delete or modify objects in the `chunks/` directory. JuiceFS manages the lifecycle of these objects through its own reference counting and garbage collection. Manual deletions will cause data corruption.
+</Warning>
+
+## File fragmentation and compaction
+
+When a file is written through multiple overlapping or non-sequential writes, a chunk can accumulate many small slices. This is called **file fragmentation**. Fragmentation increases read latency (because the client must find the most recent slice for each read position) and increases metadata and storage overhead.
+
+JuiceFS automatically evaluates fragmentation after each write and schedules **compaction** tasks asynchronously. Compaction merges all slices within a chunk into a single slice, restoring optimal read performance and reducing storage overhead.
+
+You can also trigger compaction manually:
+
+```bash
+juicefs gc <metadata-url> --compact
+```
+
+## Design principles
+
+<CardGroup cols={2}>
+  <Card title="No storage merging" icon="arrows-minimize">
+    JuiceFS never merges small files into a single object, regardless of file size. This avoids read amplification and ensures every read fetches only the data that was requested.
+  </Card>
+  <Card title="Strong consistency" icon="shield-check">
+    By default, all writes are immediately visible to all clients. You can optionally enable more aggressive metadata caching to trade some consistency for higher metadata throughput.
+  </Card>
+  <Card title="Trash protection" icon="trash">
+    The Trash feature is enabled by default. Deleted files are retained for a configurable period before permanent removal, protecting against accidental data loss.
+  </Card>
+  <Card title="Immutable blocks" icon="lock">
+    Blocks stored in object storage are immutable. Overwrites create new slices rather than modifying existing objects, avoiding costly read-modify-write cycles.
+  </Card>
+</CardGroup>

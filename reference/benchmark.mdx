@@ -1,0 +1,289 @@
+---
+title: "Benchmarks"
+description: "JuiceFS performance benchmarks using the built-in bench tool, fio, and mdtest — including comparisons with Amazon EFS and S3FS."
+---
+
+JuiceFS is benchmarked using three tools: the built-in `juicefs bench` command, [fio](https://github.com/axboe/fio) for throughput testing, and [mdtest](https://github.com/hpc/ior) for metadata IOPS. The tests below use Redis as the metadata engine unless otherwise noted.
+
+<Note>
+  JuiceFS v1.0+ enables Trash by default. Benchmark tools create and delete temporary files that end up in the `.trash` folder. Disable Trash before benchmarking to avoid unexpected storage consumption:
+
+  ```bash
+  juicefs config META-URL --trash-days 0
+  ```
+</Note>
+
+## Running `juicefs bench`
+
+The `juicefs bench` command runs a quick standalone performance test covering large file sequential I/O, small file throughput, and metadata stat operations.
+
+```bash
+juicefs bench /mnt/jfs -p 4
+```
+
+The `-p` flag sets concurrency and should be set to the number of CPU cores on your machine. Results are color-coded: green is good, yellow is acceptable, red indicates a potential configuration issue.
+
+### What the benchmark measures
+
+The benchmark runs through these steps in order (N = concurrency from `-p`):
+
+1. N concurrent writes, each writing a 1 GiB file with 1 MiB I/O size
+2. N concurrent reads from the 1 GiB files written in step 1
+3. N concurrent writes, each writing 100 × 128 KiB small files
+4. N concurrent reads from the 100 × 128 KiB files
+5. N concurrent `stat` calls on the 100 × 128 KiB files
+6. Clean up the temporary directory
+
+### Example results (Amazon EC2 c5.xlarge, Amazon S3, Redis)
+
+| Item | Value | Cost |
+|---|---|---|
+| Write big files | ~730 MiB/s | — |
+| Read big files | ~924 MiB/s | — |
+| Write small files | ~95 files/s | — |
+| Read small files | ~1243 files/s | — |
+| Stat files | ~12314 files/s | — |
+| FUSE operation | — | 0.41 ms/op |
+| Update meta | — | 2.45 ms/op |
+
+Test environment:
+- Host: Amazon EC2 c5.xlarge
+- OS: Ubuntu 20.04.1 LTS (Kernel 5.4.0-1029-aws)
+- Metadata engine: Redis 6.2.3
+- Object storage: Amazon S3
+- JuiceFS version: 0.17-dev
+
+### AWS storage comparison
+
+| Storage | Sequential read | Sequential write | Price |
+|---|---|---|---|
+| JuiceFS (on S3) | ~817 MiB/s | ~703 MiB/s | S3 pricing |
+| Amazon EFS (1 TiB) | 150 MiB/s | 50 MiB/s | $0.08/GB-month |
+| EBS st1 (HDD) | up to 500 MiB/s | up to 500 MiB/s | $0.045/GB-month |
+| EBS gp2 (SSD) | up to 250 MiB/s | up to 250 MiB/s | $0.10/GB-month |
+
+<Note>
+  Amazon EFS throughput scales linearly with provisioned capacity, making it unsuitable for high-throughput workloads on small datasets. Prices are for AWS US East (Ohio) and vary by region.
+</Note>
+
+## Running `juicefs objbench`
+
+Use `juicefs objbench` to evaluate how well your object storage backend performs before committing to it as a JuiceFS backend.
+
+```bash
+juicefs objbench \
+    --storage s3 \
+    --access-key myAccessKey \
+    --secret-key mySecretKey \
+    https://mybucket.s3.us-east-2.amazonaws.com
+```
+
+The command first runs functional tests (create bucket, upload, download, multipart upload, list objects, change permissions, etc.), then runs performance tests across small and large objects with configurable concurrency.
+
+## fio throughput benchmark
+
+These tests compare JuiceFS, Amazon EFS, and S3FS using `fio` 3.1 with 4 MiB block size on a single file of 4 GiB.
+
+### Test environment
+
+- Instance: Amazon EC2 c5d.18xlarge (72 CPU, 144 GB RAM)
+- OS: Ubuntu 18.04 LTS (Kernel 5.4.0)
+- Metadata engine: Redis 4.0.9 (local instance)
+- JuiceFS mount: `--max-uploads=150 --io-retries=20`
+
+### fio commands
+
+<CodeGroup>
+
+```bash sequential read (numjobs=1)
+fio --name=sequential-read --directory=/jfs --rw=read --refill_buffers --bs=4M --size=4G
+```
+
+```bash sequential write (numjobs=1)
+fio --name=sequential-write --directory=/jfs --rw=write --refill_buffers --bs=4M --size=4G --end_fsync=1
+```
+
+```bash sequential read (numjobs=16)
+fio --name=big-file-multi-read --directory=/jfs --rw=read --refill_buffers --bs=4M --size=4G --numjobs=16
+```
+
+```bash sequential write (numjobs=16)
+fio --name=big-file-multi-write --directory=/jfs --rw=write --refill_buffers --bs=4M --size=4G --numjobs=16 --end_fsync=1
+```
+
+</CodeGroup>
+
+JuiceFS achieves **10× more throughput** than EFS and S3FS on sequential read/write workloads.
+
+### fio results with 1 MiB block size (4 jobs, EC2 c5.xlarge, S3)
+
+| Test | Bandwidth |
+|---|---|
+| Sequential write | 703 MiB/s (737 MB/s) |
+| Sequential read | 817 MiB/s (856 MB/s) |
+| Random write | 285 MiB/s (298 MB/s) |
+| Random read | 93.6 MiB/s (98.1 MB/s) |
+
+These results were produced with the following commands:
+
+```bash
+# Sequential write
+fio --name=jfs-test --directory=/mnt/jfs --ioengine=libaio --rw=write --bs=1m --size=1g --numjobs=4 --direct=1 --group_reporting
+
+# Sequential read
+fio --name=jfs-test --directory=/mnt/jfs --ioengine=libaio --rw=read --bs=1m --size=1g --numjobs=4 --direct=1 --group_reporting
+
+# Random write
+fio --name=jfs-test --directory=/mnt/jfs --ioengine=libaio --rw=randwrite --bs=1m --size=1g --numjobs=4 --direct=1 --group_reporting
+
+# Random read
+fio --name=jfs-test --directory=/mnt/jfs --ioengine=libaio --rw=randread --bs=1m --size=1g --numjobs=4 --direct=1 --group_reporting
+```
+
+**fio option reference:**
+
+| Option | Description |
+|---|---|
+| `--ioengine=libaio` | Async I/O engine (recommended) |
+| `--rw` | `read`, `write`, `randread`, or `randwrite` |
+| `--bs` | Block size per I/O |
+| `--size` | Total I/O per thread (= file size) |
+| `--numjobs` | Number of concurrent threads |
+| `--direct=1` | Sets `O_DIRECT` to bypass OS page cache |
+
+## mdtest metadata benchmark
+
+These tests compare JuiceFS, Amazon EFS, and S3FS on metadata operations using `mdtest` 3.4. Tuned so each run completes within 5 minutes.
+
+### Test environment
+
+- Instance: Amazon EC2 c5.large (2 CPU, 4 GB RAM)
+- OS: Ubuntu 18.04 LTS (Kernel 5.4.0)
+- Metadata engine: Redis 4.0.9 on a separate c5.large in the same availability zone
+
+### mdtest commands
+
+```bash
+# S3FS (depth=2 — fewer files to keep within time limit)
+./mdtest -d /s3fs/mdtest -b 6 -I 8 -z 2
+
+# EFS
+./mdtest -d /efs/mdtest -b 6 -I 8 -z 4
+
+# JuiceFS
+./mdtest -d /jfs/mdtest -b 6 -I 8 -z 4
+```
+
+### mdtest results (ops/sec — higher is better)
+
+| Operation | JuiceFS | EFS | S3FS |
+|---|---|---|---|
+| Directory creation | 1416.58 | 192.30 | 5.98 |
+| Directory stat | 3810.08 | 1311.17 | 435.90 |
+| Directory removal | 1115.11 | 213.13 | 8.97 |
+| File creation | 1410.29 | 179.29 | 5.70 |
+| File stat | 5023.23 | 915.23 | 68.69 |
+| File read | 3487.95 | 371.01 | 33.93 |
+| File removal | 1163.37 | 217.50 | 23.66 |
+| Tree creation | 1503.00 | 187.91 | 5.95 |
+| Tree removal | 1119.81 | 218.36 | 9.89 |
+
+JuiceFS provides significantly more metadata IOPS than both EFS and S3FS across all operations.
+
+## Metadata engine benchmark
+
+This benchmark compares metadata engine performance across Redis, MySQL, PostgreSQL, TiKV, etcd, and FoundationDB using JuiceFS 1.1.0-beta1.
+
+### Environment
+
+- Client: Amazon EC2 c5.xlarge (4 vCPUs, 8 GiB RAM)
+- Metadata host: Amazon EC2 c5d.xlarge (4 vCPUs, 8 GiB RAM, 100 GB SSD)
+- Object storage: Amazon S3
+
+### Metadata engine versions
+
+| Engine | Version |
+|---|---|
+| Redis | 7.0.9 |
+| MySQL | 8.0.25 |
+| PostgreSQL | 15.3 |
+| TiKV | 6.5.3 |
+| etcd | 3.3.25 |
+| FoundationDB | 6.3.23 |
+
+### Golang micro-benchmark (μs/op — lower is better)
+
+Values in parentheses are multiples of Redis-Always cost.
+
+| Operation | Redis-Always | Redis-Everysec | MySQL | PostgreSQL | TiKV | etcd | FoundationDB |
+|---|---|---|---|---|---|---|---|
+| mkdir | 558 | 468 (0.8×) | 2042 (3.7×) | 1076 (1.9×) | 1237 (2.2×) | 1916 (3.4×) | 1842 (3.3×) |
+| rmdir | 717 | 648 (0.9×) | 3050 (4.3×) | 1697 (2.4×) | 1641 (2.3×) | 2980 (4.2×) | 2088 (2.9×) |
+| create | 570 | 455 (0.8×) | 1570 (2.8×) | 844 (1.5×) | 1209 (2.1×) | 1849 (3.2×) | 1761 (3.1×) |
+| rename | 728 | 627 (0.9×) | 2735 (3.8×) | 1478 (2.0×) | 1419 (1.9×) | 2445 (3.4×) | 1911 (2.6×) |
+| unlink | 658 | 567 (0.9×) | 2365 (3.6×) | 1280 (1.9×) | 1443 (2.2×) | 2461 (3.7×) | 1940 (2.9×) |
+| lookup | 173 | 178 (1.0×) | 557 (3.2×) | 375 (2.2×) | 608 (3.5×) | 1054 (6.1×) | 1029 (5.9×) |
+| getattr | 87 | 86 (1.0×) | 530 (6.1×) | 350 (4.0×) | 306 (3.5×) | 536 (6.2×) | 504 (5.8×) |
+| readdir (10) | 280 | 288 (1.0×) | 1350 (4.8×) | 1098 (3.9×) | 995 (3.6×) | 1757 (6.3×) | 1744 (6.2×) |
+| readdir (1k) | 1490 | 1547 (1.0×) | 18779 (12.6×) | 18414 (12.4×) | 5834 (3.9×) | 15809 (10.6×) | 15276 (10.3×) |
+| write | 553 | 369 (0.7×) | 2352 (4.3×) | 1183 (2.1×) | 1573 (2.8×) | 1788 (3.2×) | 1747 (3.2×) |
+
+### `juicefs bench` by metadata engine
+
+| Metric | Redis-Always | Redis-Everysec | MySQL | PostgreSQL | TiKV | etcd | FoundationDB |
+|---|---|---|---|---|---|---|---|
+| Write big file | 730.84 MiB/s | 731.93 MiB/s | 729.00 MiB/s | 744.47 MiB/s | 730.01 MiB/s | 746.07 MiB/s | 744.70 MiB/s |
+| Read big file | 923.98 MiB/s | 892.99 MiB/s | 905.93 MiB/s | 895.88 MiB/s | 918.19 MiB/s | 939.63 MiB/s | 948.81 MiB/s |
+| Write small file | 95.20 files/s | 109.10 files/s | 82.30 files/s | 86.40 files/s | 101.20 files/s | 95.80 files/s | 94.60 files/s |
+| Read small file | 1242.80 files/s | 937.30 files/s | 752.40 files/s | 1857.90 files/s | 681.50 files/s | 1229.10 files/s | 1301.40 files/s |
+| Stat file | 12313.80 files/s | 11989.50 files/s | 3583.10 files/s | 7845.80 files/s | 4211.20 files/s | 2836.60 files/s | 3400.00 files/s |
+| FUSE operation | 0.41 ms/op | 0.40 ms/op | 0.46 ms/op | 0.44 ms/op | 0.41 ms/op | 0.41 ms/op | 0.44 ms/op |
+| Update meta | 2.45 ms/op | 1.76 ms/op | 2.46 ms/op | 1.78 ms/op | 3.76 ms/op | 3.40 ms/op | 2.87 ms/op |
+
+<Tip>
+  Large file read/write throughput is nearly identical across all metadata engines — object storage is the bottleneck for large I/O. The metadata engine choice matters most for small file workloads and pure metadata operations.
+</Tip>
+
+### mdtest by metadata engine (ops/sec — higher is better)
+
+**Empty files:**
+
+| Operation | Redis-Always | Redis-Everysec | MySQL | PostgreSQL | TiKV | etcd | FoundationDB |
+|---|---|---|---|---|---|---|---|
+| Directory creation | 4901 | 9990 | 1252 | 4092 | 4041 | 1911 | 3066 |
+| Directory stat | 289992 | 379693 | 9359 | 69384 | 49465 | 6500 | 17747 |
+| Directory removal | 5132 | 10356 | 902 | 1255 | 3211 | 1451 | 2461 |
+| File creation | 5473 | 9985 | 1327 | 4727 | 4054 | 1802 | 2909 |
+| File stat | 288951 | 253219 | 9136 | 233148 | 50433 | 6277 | 14939 |
+| File read | 64560 | 60861 | 8446 | 20013 | 18411 | 9095 | 11088 |
+| File removal | 6085 | 12221 | 1073 | 3962 | 3742 | 1649 | 2214 |
+
+**Small files (~100 KiB):**
+
+| Operation | Redis-Always | Redis-Everysec | MySQL | PostgreSQL | TiKV | etcd | FoundationDB |
+|---|---|---|---|---|---|---|---|
+| File creation | 295 | 312 | 276 | 290 | 307 | 276 | 263 |
+| File stat | 54070 | 52800 | 8761 | 19842 | 14076 | 8214 | 10010 |
+| File read | 62342 | 57998 | 4640 | 19245 | 23377 | 5478 | 6534 |
+| File removal | 5615 | 11573 | 1062 | 3908 | 3412 | 1024 | 1751 |
+
+### fio large file write by metadata engine
+
+| Metadata engine | Write bandwidth |
+|---|---|
+| Redis-Always | 729 MiB/s |
+| Redis-Everysec | 737 MiB/s |
+| MySQL | 736 MiB/s |
+| PostgreSQL | 768 MiB/s |
+| TiKV | 731 MiB/s |
+| etcd | 738 MiB/s |
+| FoundationDB | 745 MiB/s |
+
+Large file write throughput varies by less than 5% across all metadata engines.
+
+## Key takeaways
+
+- For pure metadata operations, MySQL costs about 2–4× more than Redis. TiKV performs similarly to MySQL in most cases. etcd costs about 1.5× more than TiKV.
+- For small I/O (~100 KiB), total time with MySQL is about 1–3× that of Redis. TiKV and etcd perform similarly to MySQL.
+- For large I/O (~4 MiB), all metadata engines perform equally — object storage becomes the bottleneck.
+- Redis with `appendfsync everysec` offers a notable performance improvement over `appendfsync always` at the cost of a small risk of losing the last second of metadata writes.

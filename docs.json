@@ -1,122 +1,116 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "JuiceFS",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#0cbc5c",
+    "light": "#a4dcac",
+    "dark": "#0d9355"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/6f8209db-3a79-4d7c-9ee9-1ec302f979a1.png",
+  "logo": {
+    "light": "https://media.brand.dev/e54db5fc-6468-4c95-b07a-fdef7bd8c7c7.svg",
+    "dark": "https://media.brand.dev/e54db5fc-6468-4c95-b07a-fdef7bd8c7c7.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/juicedata/juicefs"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/juicedata/juicefs"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Introduction",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "introduction/architecture",
+              "introduction/io-processing"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Getting Started",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "getting-started/installation",
+              "getting-started/standalone",
+              "getting-started/distributed"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Deployment",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "deployment/kubernetes",
+              "deployment/docker",
+              "deployment/hadoop",
+              "deployment/s3-gateway",
+              "deployment/webdav"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Guides",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "guides/cache",
+              "guides/sync",
+              "guides/quota",
+              "guides/encryption",
+              "guides/trash"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "administration/monitoring",
+              "administration/status-check",
+              "administration/metadata-backup",
+              "administration/upgrade",
+              "administration/troubleshooting"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "CLI Reference",
             "pages": [
-              "api-reference/introduction"
+              "reference/command-reference",
+              "reference/fuse-mount-options",
+              "reference/posix-compatibility"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Configuration",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "reference/metadata-engines",
+              "reference/object-storage",
+              "reference/metrics"
+            ]
+          },
+          {
+            "group": "Performance",
+            "pages": [
+              "reference/benchmark",
+              "reference/performance-guide"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "faq",
+              "release-notes"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

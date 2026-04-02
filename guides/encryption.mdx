@@ -1,0 +1,184 @@
+---
+title: "Data encryption"
+description: "Encrypt JuiceFS data in transit with HTTPS/TLS and at rest with AES-256-GCM or ChaCha20-Poly1305 using a hybrid RSA encryption architecture."
+---
+
+JuiceFS provides encryption at two levels:
+
+<CardGroup cols={2}>
+  <Card title="Encryption in transit" icon="lock">
+    Protect data moving between the JuiceFS client, metadata engine, and object storage using HTTPS and TLS/SSL.
+  </Card>
+  <Card title="Encryption at rest" icon="database">
+    Encrypt all data blocks before uploading to object storage using a hybrid RSA + symmetric encryption architecture.
+  </Card>
+</CardGroup>
+
+## Encryption in transit
+
+### Object storage over HTTPS
+
+JuiceFS uses HTTPS by default when connecting to object storage. If no scheme is specified, the client treats the bucket URL as HTTPS:
+
+```bash
+# HTTPS is used automatically — bucket is accessed as https://myjfs.s3.ap-southeast-1.amazonaws.com
+juicefs format --storage s3 \
+  --bucket myjfs.s3.ap-southeast-1.amazonaws.com \
+  ...
+```
+
+To explicitly use HTTP (e.g., within a VPC where encryption is not needed):
+
+```bash
+juicefs format --storage s3 \
+  --bucket http://myjfs.s3.ap-southeast-1.amazonaws.com \
+  ...
+```
+
+### Metadata engine over TLS/SSL
+
+JuiceFS supports encrypted connections to all supported metadata engines. If your database is configured with TLS/SSL, use the appropriate encrypted scheme in the metadata URL. For example, a Redis database with TLS uses `rediss://` (note the double `s`):
+
+```bash
+juicefs format --storage s3 \
+  --bucket myjfs.s3.ap-southeast-1.amazonaws.com \
+  "rediss://myredis.ap-southeast-1.amazonaws.com:6379/1" myjfs
+```
+
+## Encryption at rest
+
+JuiceFS encrypts data locally before uploading it to object storage. The encryption is transparent to applications accessing the mount point — the encryption and decryption processes happen inside the JuiceFS client.
+
+<Warning>
+  Encryption at rest must be enabled when creating the file system. You cannot enable it on an existing unencrypted file system. Encryption is irreversible.
+</Warning>
+
+### How it works
+
+JuiceFS uses a **hybrid encryption architecture**:
+
+1. **Data encryption layer** (symmetric): each data block gets a unique 256-bit symmetric key `S` and random seed `N`, then is encrypted with AES-256-GCM or ChaCha20-Poly1305 (configured via `--encrypt-algo`).
+2. **Key protection layer** (asymmetric): the symmetric key `S` is encrypted using your RSA private key `M`, producing ciphertext `K`. Only `K`, `N`, and the encrypted data are stored in object storage — the plaintext key `S` never leaves the client.
+
+During decryption:
+1. Read the encrypted object from object storage.
+2. Decrypt ciphertext `K` using the RSA private key to recover symmetric key `S`.
+3. Decrypt the data using `S` and seed `N`.
+4. Decompress the data block.
+
+<Note>
+  Client-side cached data is **not** encrypted. Only root users and the file owner can access cached data. To encrypt cached data, place the cache directory on an encrypted filesystem or block storage device.
+</Note>
+
+### Enable encryption at rest
+
+<Steps>
+  <Step title="Generate a private key">
+    Use OpenSSL to generate a 2048-bit RSA private key encrypted with AES-256:
+
+    ```bash
+    openssl genrsa -out my-priv-key.pem -aes256 2048
+    ```
+
+    You will be prompted for a passphrase. This passphrase protects the private key file itself.
+
+    <Warning>
+      The passphrase is your last line of defense. If the passphrase is lost, **all encrypted data becomes permanently unrecoverable**. Store it securely and separately from the key file.
+    </Warning>
+  </Step>
+  <Step title="Set the passphrase as an environment variable">
+    Pass the passphrase via environment variable to avoid it appearing in shell history:
+
+    ```bash
+    export JFS_RSA_PASSPHRASE=the-passwd-for-rsa
+    ```
+  </Step>
+  <Step title="Create the encrypted file system">
+    Use `--encrypt-rsa-key` to specify the private key file. JuiceFS stores the key content in the metadata engine during formatting.
+
+    ```bash
+    # Default: AES-256-GCM encryption
+    juicefs format --storage s3 \
+      --bucket myjfs.s3.ap-southeast-1.amazonaws.com \
+      --encrypt-rsa-key my-priv-key.pem \
+      $METAURL myjfs
+
+    # Alternatively: ChaCha20-Poly1305 encryption
+    juicefs format --storage s3 \
+      --bucket myjfs.s3.ap-southeast-1.amazonaws.com \
+      --encrypt-rsa-key my-priv-key.pem \
+      --encrypt-algo chacha20-rsa \
+      $METAURL myjfs
+    ```
+  </Step>
+  <Step title="Delete the local private key file (recommended)">
+    JuiceFS has stored the key in the metadata engine. Unless you have compliance requirements to retain the file, delete it:
+
+    ```bash
+    rm my-priv-key.pem
+    ```
+
+    After this step, only the `JFS_RSA_PASSPHRASE` environment variable is needed to mount the file system.
+  </Step>
+  <Step title="Mount the file system">
+    No additional mount flags are needed. Just set the passphrase environment variable before mounting:
+
+    ```bash
+    export JFS_RSA_PASSPHRASE=the-passwd-for-rsa
+    juicefs mount redis://127.0.0.1:6379/1 /mnt/myjfs
+    ```
+  </Step>
+</Steps>
+
+### Encryption algorithm options
+
+Use `--encrypt-algo` to select an algorithm when creating the file system:
+
+<Tabs>
+  <Tab title="AES-256-GCM (default)">
+    ```bash
+    # aes256gcm-rsa is the default; no --encrypt-algo flag required
+    juicefs format --encrypt-rsa-key my-priv-key.pem $METAURL myjfs
+    ```
+
+    **Best for:** most production environments. Modern Intel and AMD CPUs include AES-NI hardware acceleration, making AES-256-GCM near-native in speed. Widely validated industry standard.
+  </Tab>
+  <Tab title="ChaCha20-Poly1305">
+    ```bash
+    juicefs format \
+      --encrypt-rsa-key my-priv-key.pem \
+      --encrypt-algo chacha20-rsa \
+      $METAURL myjfs
+    ```
+
+    **Best for:** ARM processors or older x86 CPUs without AES-NI support. Preferred by Google for mobile and some server environments. Provides better resistance to timing attacks.
+  </Tab>
+</Tabs>
+
+## Performance considerations
+
+Encryption adds CPU overhead, but modern hardware minimizes the impact:
+
+- CPUs with **AES-NI** instruction sets (most modern Intel/AMD) perform AES-256-GCM at near-native speeds.
+- **RSA-2048** keys offer a good balance of security and performance. RSA-4096 provides more security but is slower in high-concurrency read scenarios.
+- Encrypted objects are slightly larger than unencrypted ones due to the 16-byte authentication tag added by AES-256-GCM and ChaCha20-Poly1305.
+
+## Security best practices
+
+- **Use a strong passphrase**: at least 16 characters mixing uppercase, lowercase, numbers, and symbols.
+- **Pass the passphrase via environment variable** (`JFS_RSA_PASSPHRASE`) to avoid it appearing in shell history or process listings.
+- **Restrict metadata engine access**: ensure your database (Redis, MySQL, etc.) has authentication and authorization configured. The private key is stored there.
+- **Use private networks**: isolate communication between the metadata engine and object storage on a VPC or private network to reduce man-in-the-middle risk.
+- **Monitor access**: log encryption-related operations and establish anomaly detection.
+
+<Warning>
+  Key rotation requires reformatting the entire file system. Plan key rotation strategies carefully to balance security requirements with business continuity.
+</Warning>
+
+## Limitations
+
+- Encryption at rest cannot be added to an existing unencrypted file system.
+- File **metadata** (filenames, sizes, permissions) is not encrypted — only data blocks are.
+- Decrypted data exists in plaintext in client memory.
+- All clients accessing the encrypted file system should use the same or compatible JuiceFS versions.
+- Client-side local cache is not encrypted.

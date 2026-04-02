@@ -1,0 +1,127 @@
+---
+title: "Introduction to JuiceFS"
+description: "JuiceFS is an open-source, high-performance distributed file system designed for the cloud, with full POSIX compatibility and support for 40+ object storage backends."
+---
+
+[JuiceFS](https://github.com/juicedata/juicefs) is an open-source, high-performance distributed file system designed for the cloud, released under the Apache License 2.0. It provides full [POSIX](https://en.wikipedia.org/wiki/POSIX) compatibility, allowing almost all kinds of object storage to be used as massive local disks — mountable and accessible across different hosts, platforms, and regions.
+
+JuiceFS separates **data** and **metadata** storage. Files are split into chunks and stored in object storage like Amazon S3. The corresponding metadata is stored in databases such as Redis, MySQL, TiKV, or SQLite, chosen based on your performance and operational requirements.
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/introduction/architecture">
+    Understand the three-part architecture: client, data storage, and metadata engine.
+  </Card>
+  <Card title="How JuiceFS processes I/O" icon="arrows-split-up-and-left" href="/introduction/io-processing">
+    Learn how reads and writes flow through chunks, slices, blocks, and the cache layer.
+  </Card>
+  <Card title="Quick start" icon="rocket" href="/getting-started/installation">
+    Install JuiceFS and create your first file system in minutes.
+  </Card>
+  <Card title="Kubernetes CSI Driver" icon="layer-group" href="/deployment/kubernetes">
+    Use JuiceFS as persistent shared storage for Kubernetes pods.
+  </Card>
+</CardGroup>
+
+## Features
+
+<CardGroup cols={2}>
+  <Card title="POSIX compatible" icon="check-circle">
+    Use JuiceFS like a local file system. It passes all 8,813 tests in the pjdfstest compatibility suite and supports mmap, fallocate, xattr, flock, and POSIX record locks.
+  </Card>
+  <Card title="HDFS compatible" icon="database">
+    JuiceFS is fully compatible with the Hadoop HDFS API, making it a drop-in replacement for HDFS with enhanced metadata performance.
+  </Card>
+  <Card title="S3 compatible" icon="cloud">
+    The built-in S3 gateway exposes an S3-compatible interface. Use AWS CLI, s3cmd, MinIO client, and any S3 SDK without modification.
+  </Card>
+  <Card title="Cloud-native" icon="layer-group">
+    A Kubernetes CSI Driver is provided for native Kubernetes integration, enabling decoupled persistent storage for stateless pods.
+  </Card>
+  <Card title="Distributed" icon="network-wired">
+    A single file system can be mounted on thousands of servers simultaneously with high-performance concurrent reads and writes and fully shared data.
+  </Card>
+  <Card title="Strong consistency" icon="shield-check">
+    Any committed file change is immediately visible on all servers mounted to the same file system — no eventual consistency surprises.
+  </Card>
+  <Card title="Outstanding performance" icon="bolt">
+    Millisecond-level latency and nearly unlimited throughput, scaling with the underlying object storage. Local disk caching further accelerates repeated reads.
+  </Card>
+  <Card title="Data security" icon="lock">
+    Supports encryption in transit and encryption at rest. The Trash feature retains deleted files for a configurable period to prevent accidental data loss.
+  </Card>
+  <Card title="File locking" icon="file-lock">
+    Supports BSD locks (flock) and POSIX record locks (fcntl) for safe concurrent access from multiple processes and hosts.
+  </Card>
+  <Card title="Data compression" icon="compress">
+    Transparently compresses data using [LZ4](https://lz4.github.io/lz4) or [Zstandard](https://facebook.github.io/zstd) to reduce object storage usage and costs.
+  </Card>
+</CardGroup>
+
+## Use cases
+
+JuiceFS is designed for massive data storage and serves as a high-performance alternative to distributed file systems and network file systems.
+
+<CardGroup cols={2}>
+  <Card title="Big data" icon="chart-bar" href="/deployment/hadoop">
+    JuiceFS is compatible with the HDFS API and integrates seamlessly with Spark, Presto, and Hive. It delivers significantly better performance than accessing object storage directly and eliminates the need to operate a dedicated HDFS cluster.
+  </Card>
+  <Card title="Machine learning" icon="brain">
+    Full POSIX compatibility means every ML and deep learning framework works without modification. As a shared file system, multiple training nodes can read the same dataset simultaneously, improving team efficiency and GPU utilization.
+  </Card>
+  <Card title="Kubernetes" icon="layer-group" href="/deployment/kubernetes">
+    The Kubernetes CSI Driver provides decoupled persistent storage for pods, enabling stateless application design. Data is shared transparently across containers and nodes without requiring a distributed file system operator.
+  </Card>
+  <Card title="Shared workspace" icon="users">
+    Mount the same JuiceFS file system on any number of hosts and perform concurrent reads and writes without limitation. POSIX semantics ensure data integrity and support standard scripting and automation workflows.
+  </Card>
+  <Card title="Data backup" icon="arrows-rotate" href="/guides/sync">
+    JuiceFS provides elastic, scalable storage for backup workloads. The shared mount feature lets multiple hosts write backups to a single destination simultaneously. The Trash feature protects against accidental deletion.
+  </Card>
+  <Card title="AI and data pipelines" icon="server">
+    Connect cloud object storage directly to AI inference pipelines, data lakes, and ETL workloads. JuiceFS delivers local-disk-like performance without managing data movement between storage tiers.
+  </Card>
+</CardGroup>
+
+## How it works
+
+JuiceFS stores file data and metadata separately:
+
+- **Data** is split into fixed-size chunks, further broken down into slices and blocks, then written to your chosen object storage backend.
+- **Metadata** (file names, sizes, permissions, directory structure, and chunk mappings) is stored in a fast database engine you control.
+
+This separation is the foundation of JuiceFS's performance, scalability, and flexibility.
+
+<Note>
+  Because JuiceFS transforms files into numbered blocks before writing to object storage, you will not find your original files by browsing the storage bucket directly. Instead, you will see a `chunks/` directory with numerically named objects. This is normal and expected behavior.
+</Note>
+
+## Data privacy
+
+JuiceFS is open-source software available on [GitHub](https://github.com/juicedata/juicefs). When you store data using JuiceFS, the data is split and stored in **your own** object storage or other storage media, and the metadata is stored in **your own** database. Juicedata does not have access to your data.
+
+JuiceFS collects anonymous usage metrics (such as the version number) by default to help improve the project. You can disable this with `--no-usage-report` when mounting.
+
+## Supported object storage backends
+
+JuiceFS supports 40+ object storage services, including:
+
+- Amazon S3 (and all S3-compatible services)
+- Google Cloud Storage
+- Azure Blob Storage
+- Alibaba Cloud OSS
+- Tencent Cloud COS
+- Ceph RGW
+- MinIO
+- Local disk and HDFS
+
+See [Object storage configuration](/reference/object-storage) for the complete list and setup instructions.
+
+## Supported metadata engines
+
+- **Redis** — recommended for high-performance, low-latency workloads
+- **MySQL / MariaDB** — good for production workloads with existing MySQL infrastructure
+- **PostgreSQL** — full-featured relational database option
+- **TiKV** — distributed key-value store for large-scale deployments
+- **SQLite** — suitable for single-node or development setups
+
+See [Metadata engine configuration](/reference/metadata-engines) for setup guides.

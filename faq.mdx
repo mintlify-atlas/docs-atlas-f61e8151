@@ -1,0 +1,225 @@
+---
+title: "FAQ"
+description: "Frequently asked questions about JuiceFS, covering general usage, metadata, object storage, performance, mounting, access, and SDKs."
+---
+
+<AccordionGroup>
+
+  <Accordion title="My question is not answered in the documentation">
+    If you cannot find an answer in the documentation, try the document search feature (top right corner) with different keywords.
+
+    If that does not resolve your question, join the [JuiceFS Community](https://juicefs.com/en/community) for further assistance.
+  </Accordion>
+
+</AccordionGroup>
+
+## General
+
+<AccordionGroup>
+
+  <Accordion title="What's the difference between JuiceFS and other distributed file systems?">
+    See the [Architecture](/introduction/architecture) documentation for an overview of how JuiceFS differs from traditional distributed file systems. JuiceFS separates data and metadata into independently scalable components, while systems like HDFS couple them. Unlike Alluxio (a caching layer on top of existing storage), JuiceFS is a full file system that owns the data layout in object storage.
+  </Accordion>
+
+  <Accordion title="How do I upgrade the JuiceFS client?">
+    First unmount the JuiceFS volume, then re-mount it with the newer client binary. JuiceFS client is a single binary — upgrading is usually just replacing the old binary with the new one.
+
+    ```bash
+    # Unmount first
+    umount /mnt/jfs
+
+    # Replace binary, then re-mount
+    juicefs mount redis://localhost/1 /mnt/jfs
+    ```
+  </Accordion>
+
+  <Accordion title="Where is the JuiceFS log?">
+    Different client types produce logs in different locations. Refer to the [Client log](/administration/troubleshooting) documentation for the specific path for your deployment (FUSE mount, Kubernetes CSI, Hadoop SDK, etc.).
+  </Accordion>
+
+  <Accordion title="Can JuiceFS directly read files that already exist in object storage?">
+    No. JuiceFS uses object storage as its data backend but manages its own internal data format — it cannot directly read objects that were not written through JuiceFS.
+
+    To migrate existing data from an object storage bucket into JuiceFS, use [`juicefs sync`](/guides/sync).
+  </Accordion>
+
+  <Accordion title="Can I combine multiple servers into a single JuiceFS file system?">
+    No — JuiceFS does not aggregate storage from multiple servers directly. If you want to consolidate storage space from multiple servers, build an object storage cluster first (for example, MinIO or Ceph), then create a JuiceFS file system on top of it.
+  </Accordion>
+
+</AccordionGroup>
+
+## Metadata
+
+<AccordionGroup>
+
+  <Accordion title="Does JuiceFS support Redis Sentinel or Cluster mode as the metadata engine?">
+    Yes. JuiceFS supports both Redis Sentinel and Redis Cluster as metadata engines. See the [Metadata engines](/reference/metadata-engines) documentation for connection string formats and configuration.
+  </Accordion>
+
+</AccordionGroup>
+
+## Object storage
+
+<AccordionGroup>
+
+  <Accordion title="Why doesn't JuiceFS support a particular object storage?">
+    JuiceFS already supports many object storage backends. If your storage is S3-compatible, you can configure it using the `s3` storage type. Otherwise, open an issue on GitHub to request support.
+  </Accordion>
+
+  <Accordion title="Why does deleting files at the mount point not reduce object storage usage?">
+    Two common reasons:
+
+    1. **Trash is enabled (default in v1.0+).** Deleted files are moved to the `.trash` folder and are not immediately removed from object storage. You can configure the retention period with `juicefs format` or `juicefs config`. See the [Trash](/guides/trash) documentation.
+
+    2. **Asynchronous deletion.** JuiceFS deletes data from object storage asynchronously. If you need to reclaim space immediately, run:
+
+    ```bash
+    juicefs gc META-URL --compact --delete
+    ```
+  </Accordion>
+
+  <Accordion title="How does JuiceFS asynchronous deletion work?">
+    **When trash is disabled:**
+    - If the file is open, it is marked as deferred deletion (`sustained`) and processed after the last handle closes.
+    - If the file is not open, it is marked as pending deletion (`delfile`) and placed in the deletion queue.
+
+    **When trash is enabled:**
+    - The system creates hourly subdirectories in `.trash` (e.g., `2024-01-15-14`).
+    - Deleted files are moved there with re-encoded names to avoid conflicts. All data chunks and slices remain intact; only the parent directory pointer in metadata changes.
+    - A background task cleans expired files based on the configured retention period by moving them through the deletion queue.
+
+    **Deletion queue processing:**
+    1. All chunks for the file are found and deleted.
+    2. Deleting chunks decrements the reference count of their slices.
+    3. When a slice's reference count reaches zero it becomes a pending-deleted slice.
+    4. A background task removes those slices from object storage.
+
+    <Note>
+      The deletion queue has a capacity limit. If many files are deleted simultaneously, requests return immediately when the queue is full. A background cleanup task that runs hourly handles the overflow.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Why is the file system data size different from object storage usage?">
+    Several factors can cause a difference:
+
+    - **Random writes produce data fragments.** Overwrites leave stale data blocks in object storage until compaction runs. JuiceFS checks for compaction on every read/write and cleans up in a background job. You can also trigger it manually:
+
+      ```bash
+      juicefs gc META-URL --compact --delete
+      ```
+
+    - **Trash retention.** Deleted files are kept for the configured trash retention period before garbage collection.
+
+    - **Stale slices after compaction.** After compaction, stale slices are held in Trash following the same expiration settings.
+
+    - **Compression.** If `--compress` is enabled (disabled by default), object storage usage may be smaller than actual file size.
+
+    - **Storage class minimum billing sizes.** Some cloud providers bill a minimum size per object (for example, Alibaba Cloud OSS IA charges a minimum of 64 KB per object regardless of actual size).
+  </Accordion>
+
+  <Accordion title="Does JuiceFS support using a directory inside a bucket as the --bucket value?">
+    As of JuiceFS 1.0, this is not supported.
+  </Accordion>
+
+  <Accordion title="Can I bind multiple different object storage services to a single file system?">
+    No — a single JuiceFS file system uses one object storage service. However, you can associate multiple buckets from the same service using the `--shards` option when formatting, which distributes objects across buckets to avoid per-bucket object count limits.
+
+    See the [`--shards` option](/reference/command-reference) in the command reference for details.
+  </Accordion>
+
+</AccordionGroup>
+
+## Performance
+
+<AccordionGroup>
+
+  <Accordion title="How is the performance of JuiceFS?">
+    JuiceFS is a distributed file system. General performance characteristics:
+
+    - **Metadata latency:** 1–3 ms per operation (1 round trip for reads, 2 for writes to the metadata engine)
+    - **First-byte read latency:** 20–100 ms (determined by object storage)
+    - **Sequential read/write throughput:** 50 MiB/s – 2800 MiB/s depending on network bandwidth and data compressibility
+
+    Once the cache is warmed up, latency and throughput approach local file system performance (with FUSE overhead). See the [Benchmarks](/reference/benchmark) page for detailed numbers.
+  </Accordion>
+
+  <Accordion title="Does JuiceFS support random read/write?">
+    Yes, including reads and writes via `mmap`. JuiceFS is optimized primarily for sequential I/O; random I/O optimization is ongoing.
+
+    For better random read performance, disable compression:
+
+    ```bash
+    juicefs format --compress none META-URL FSNAME
+    ```
+
+    **How random writes work:** JuiceFS splits files into 4 MiB blocks and uploads them to object storage. On a random write, the original metadata is marked stale and JuiceFS uploads a new block for the overwritten region and updates the metadata. Old blocks are cleaned up by background garbage collection.
+  </Accordion>
+
+  <Accordion title="How do I copy a large number of small files into JuiceFS quickly?">
+    Use the `--writeback` mount option. This writes data to the local cache first and uploads to object storage asynchronously, which is significantly faster than writing directly to object storage for small files.
+
+    ```bash
+    juicefs mount --writeback redis://localhost/1 /mnt/jfs
+    ```
+
+    See [Write Cache in Client](/guides/cache) for more details.
+  </Accordion>
+
+  <Accordion title="Does JuiceFS support distributed cache?">
+    Distributed cache is available in the JuiceFS Enterprise Edition. The Community Edition supports local disk caching on each node.
+  </Accordion>
+
+</AccordionGroup>
+
+## Mounting
+
+<AccordionGroup>
+
+  <Accordion title="Can I mount JuiceFS without root privileges?">
+    Yes. Mount JuiceFS as a regular user with the `juicefs` command. The default cache directory is `$HOME/.juicefs/cache` on macOS or `/var/jfsCache` on Linux. If you do not have write permission to the default cache directory, set a different path with `--cache-dir`.
+
+    See [Read Cache in Client](/guides/cache) for more information.
+  </Accordion>
+
+</AccordionGroup>
+
+## Access and SDKs
+
+<AccordionGroup>
+
+  <Accordion title="What access methods does JuiceFS support besides FUSE mounting?">
+    In addition to mounting with FUSE, JuiceFS supports:
+
+    - **Kubernetes CSI Driver** — use JuiceFS as persistent storage for Kubernetes pods
+    - **Hadoop Java SDK** — HDFS-compatible Java client for Spark, Hive, Presto, and similar tools
+    - **S3 Gateway** — access JuiceFS over the S3 protocol
+    - **Docker Volume Plugin** — use JuiceFS in Docker containers
+    - **WebDAV Gateway** — access JuiceFS via WebDAV
+  </Accordion>
+
+  <Accordion title="Why does the same username have different permissions on different hosts?">
+    JuiceFS enforces permissions based on numeric user ID (UID) and group ID (GID), not username. If `alice` has UID 1201 on host X and UID 1050 on host Y, she will see different permissions.
+
+    Verify UIDs on each host:
+
+    ```bash
+    id alice
+    # uid=1201(alice) gid=500(staff) groups=500(staff)
+    ```
+
+    See [Sync Accounts between Multiple Hosts](/administration/troubleshooting) to resolve UID/GID mismatches.
+  </Accordion>
+
+  <Accordion title="Does JuiceFS S3 Gateway support multi-user management?">
+    The built-in `juicefs gateway` subcommand provides only basic S3 gateway functionality and does not support multi-user management. See the [S3 Gateway documentation](/deployment/s3-gateway) for options on advanced features.
+  </Accordion>
+
+  <Accordion title="Is there an SDK for JuiceFS?">
+    There are two community-available SDKs:
+
+    - **Java SDK** — HDFS-compatible, officially maintained by Juicedata. See [Hadoop Java SDK](/deployment/hadoop).
+    - **Python SDK** — maintained by community contributors: [juicefs-python on GitHub](https://github.com/megvii-research/juicefs-python).
+  </Accordion>
+
+</AccordionGroup>

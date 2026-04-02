@@ -1,0 +1,294 @@
+---
+title: "Data sync"
+description: "Use juicefs sync to copy data between any supported storage system, including object storage, JuiceFS volumes, local disks, SFTP, HDFS, and WebDAV."
+---
+
+`juicefs sync` is a powerful data synchronization tool that copies data across all supported storage systems, including object storage services, JuiceFS volumes, and local file systems. It supports incremental sync, pattern-based filtering, and distributed multi-node synchronization.
+
+## Basic syntax
+
+```bash
+juicefs sync [options] SRC DST
+```
+
+`SRC` and `DST` follow the format:
+
+```
+[NAME://][ACCESS_KEY:SECRET_KEY[:TOKEN]@]BUCKET[.ENDPOINT][/PREFIX]
+```
+
+## Quick examples
+
+```bash
+# Sync from Alibaba Cloud OSS to AWS S3
+juicefs sync oss://mybucket.oss-cn-shanghai.aliyuncs.com s3://mybucket.s3.us-east-2.amazonaws.com
+
+# Sync from S3 to a JuiceFS volume (using jfs:// to bypass FUSE overhead)
+myfs=redis://10.10.0.8:6379/1 juicefs sync s3://mybucket.s3.us-east-2.amazonaws.com/ jfs://myfs/
+
+# Sync between local directories
+juicefs sync /media/ /backup/
+
+# Sync local directory to remote server over SSH
+juicefs sync /media/ username@192.168.1.100:/backup/
+
+# Dry run to preview what would be synced
+juicefs sync --dry --debug s3://mybucket/ /mnt/jfs/
+```
+
+## Important flags
+
+### Selection flags
+
+| Flag | Description |
+|------|-------------|
+| `--exclude=PATTERN` | Exclude keys matching the pattern |
+| `--include=PATTERN` | Include keys matching the pattern (use with `--exclude`) |
+| `--match-full-path` | Match filters against the full object path (recommended) |
+| `--update` / `-u` | Skip destination files that are newer than the source |
+| `--force-update` / `-f` | Always overwrite existing destination files (full sync) |
+| `--existing` | Skip creating new files on the destination |
+| `--ignore-existing` | Skip files that already exist on the destination |
+| `--start KEY` | First key to sync |
+| `--end KEY` | Last key to sync |
+| `--limit N` | Limit the number of objects processed (-1 for unlimited) |
+| `--max-size SIZE` | Skip files larger than SIZE |
+| `--min-size SIZE` | Skip files smaller than SIZE |
+| `--max-age DURATION` | Skip files older than DURATION |
+| `--min-age DURATION` | Skip files newer than DURATION |
+
+### Action flags
+
+| Flag | Description |
+|------|-------------|
+| `--dirs` | Sync empty directories |
+| `--perms` | Preserve file permissions |
+| `--links` / `-l` | Copy symbolic links as-is (local directories only) |
+| `--delete-src` | Delete source objects that already exist in the destination |
+| `--delete-dst` | Delete destination objects not present in the source |
+| `--check-new` | Verify integrity of newly copied files |
+| `--check-all` | Verify integrity of all files in source and destination |
+| `--dry` | Preview changes without copying anything |
+
+### Storage flags
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--threads` / `-p` | 10 | Number of concurrent sync threads |
+| `--list-threads` | 1 | Number of concurrent list threads |
+| `--list-depth` | 1 | Directory depth for concurrent listing |
+| `--bwlimit` | — | Bandwidth limit |
+| `--buffer-size` | — | JuiceFS client buffer size (when DST is `jfs://`) |
+
+## Storage protocols
+
+`juicefs sync` supports any [storage system that JuiceFS supports](https://juicefs.com/docs/community/how_to_setup_object_storage#supported-object-storage), including AWS S3, Google Cloud Storage, Azure Blob, Alibaba Cloud OSS, Tencent COS, local disks, SFTP/SSH, HDFS, and WebDAV.
+
+<Tabs>
+  <Tab title="Object storage to JuiceFS">
+    Use the `jfs://` protocol to sync directly into a JuiceFS volume without a FUSE mount point. This avoids FUSE overhead and is recommended for large-scale migrations:
+
+    ```bash
+    myfs=redis://10.10.0.8:6379/1 juicefs sync \
+      s3://ABCDEFG:HIJKLMN@aaa.s3.us-west-1.amazonaws.com/movies/ \
+      jfs://myfs/movies/
+    ```
+
+    Alternatively, mount JuiceFS first and sync via the local mount point:
+
+    ```bash
+    juicefs mount -d redis://10.10.0.8:6379/1 /mnt/jfs
+    juicefs sync s3://ABCDEFG:HIJKLMN@aaa.s3.us-west-1.amazonaws.com/movies/ /mnt/jfs/movies/
+    ```
+  </Tab>
+  <Tab title="Between object storage buckets">
+    Sync all objects from one bucket to another:
+
+    ```bash
+    juicefs sync \
+      s3://ABCDEFG:HIJKLMN@aaa.s3.us-west-1.amazonaws.com \
+      oss://ABCDEFG:HIJKLMN@bbb.oss-cn-hangzhou.aliyuncs.com
+    ```
+  </Tab>
+  <Tab title="Local and SSH">
+    Sync between local directories:
+
+    ```bash
+    juicefs sync /media/ /backup/
+    ```
+
+    Sync to a remote server via SSH/SFTP:
+
+    ```bash
+    # Prompts for password if not specified
+    juicefs sync /media/ username@192.168.1.100:/backup/
+
+    # Provide password inline (enclose in double quotes)
+    juicefs sync /media/ "username:password"@192.168.1.100:/backup/
+    ```
+  </Tab>
+</Tabs>
+
+## Sync behavior
+
+### Incremental sync
+
+By default, `juicefs sync` performs incremental synchronization — it copies a file only if the destination file size differs from the source. Use these flags to change this behavior:
+
+- `--update`: overwrite if the source `mtime` is newer
+- `--force-update`: always overwrite (full sync)
+- `--check-new`: byte-by-byte comparison for newly copied files
+- `--check-all`: byte-by-byte comparison for all files
+
+### Directory structure
+
+By default, empty directories are not synchronized. Use `--dirs` to include them. When syncing between local, SFTP, or HDFS filesystems, use `--perms` to preserve file permissions.
+
+### Pattern filtering
+
+Use `--exclude` and `--include` with `--match-full-path` for straightforward glob-based filtering:
+
+```bash
+# Copy only .gz files
+juicefs sync --match-full-path --include='**.gz' --exclude='*' s3://mybucket/ jfs://myfs/
+
+# Copy everything except .gz files
+juicefs sync --match-full-path --exclude='**.gz' s3://mybucket/ jfs://myfs/
+
+# Include all directories and .c files, exclude everything else
+juicefs sync --match-full-path --include='*/' --include='*.c' --exclude='*' s3://mybucket/ /mnt/jfs/
+```
+
+Pattern syntax:
+
+| Pattern | Behavior |
+|---------|----------|
+| `*` | Matches any character except `/` |
+| `**` | Matches any character including `/` |
+| `?` | Matches any single character except `/` |
+| `[a-z]` | Matches a character class |
+| `[^abc]` | Excludes specified characters |
+
+<Tip>
+  Add `--dry --debug` when testing new filter patterns to preview which files will be selected without copying anything.
+</Tip>
+
+### Delete by pattern
+
+You can delete destination objects matching a pattern by syncing from an empty directory with `--delete-dst`:
+
+```bash
+mkdir empty-dir
+
+# Delete all .log files in the destination bucket (dry run first)
+juicefs sync ./empty-dir/ s3://mybucket.s3.us-east-2.amazonaws.com/ \
+  --match-full-path --delete-dst --include='**.log' --exclude='*' --dry --debug
+
+# Remove --dry to execute
+juicefs sync ./empty-dir/ s3://mybucket.s3.us-east-2.amazonaws.com/ \
+  --match-full-path --delete-dst --include='**.log' --exclude='*'
+```
+
+## Accelerating sync
+
+### Tuning thread count
+
+By default, `juicefs sync` uses 10 threads. Increase `--threads` to improve throughput:
+
+```bash
+juicefs sync --threads 50 s3://src-bucket/ oss://dst-bucket/
+```
+
+<Note>
+  If either the source or destination storage system has reached its bandwidth limit, adding more threads will not help. Check storage-side bandwidth first.
+</Note>
+
+When the destination is a JuiceFS file system, ensure the buffer is large enough: `--buffer-size` should be at least 4× the `--threads` value (8–12× for higher concurrency):
+
+```bash
+# jfs:// destination: pass --buffer-size to the sync command
+myfs=redis://10.10.0.8:6379/1 juicefs sync --threads 20 --buffer-size 1024 \
+  s3://mybucket/ jfs://myfs/
+```
+
+### Concurrent listing
+
+If the `Pending objects` counter in the sync output stays at 0, listing is the bottleneck. Enable concurrent listing:
+
+```bash
+# For a JuiceFS bucket with structure /<vol-name>/chunks/xxx/xxx/...
+juicefs sync --list-threads 4 --list-depth 2 s3://mybucket/ /mnt/jfs/
+```
+
+### Distributed sync
+
+For large-scale migrations where a single node's bandwidth is the bottleneck, distribute the sync workload across multiple machines using `--worker`:
+
+```bash
+juicefs sync \
+  --worker bob@192.168.1.20,tom@192.168.8.10 \
+  s3://ABCDEFG:HIJKLMN@aaa.s3.us-west-1.amazonaws.com \
+  oss://ABCDEFG:HIJKLMN@bbb.oss-cn-hangzhou.aliyuncs.com
+```
+
+The manager node splits the workload and distributes it to worker nodes (the manager also participates as a worker). Configure passwordless SSH from the manager to all worker nodes before running.
+
+For FUSE mount point-based distributed sync:
+
+```bash
+# Mount source and destination on all workers
+parallel-ssh -h hosts.txt -i juicefs mount -d redis://10.10.0.8:6379/1 /jfs-src \
+  --buffer-size=1024 --cache-size=0
+parallel-ssh -h hosts.txt -i juicefs mount -d redis://10.10.0.8:6379/1 /jfs-dst \
+  --buffer-size=1024 --cache-size=0 --max-uploads=50
+
+# Run distributed sync
+juicefs sync --worker host1,host2 /jfs-src /jfs-dst
+```
+
+## Use cases
+
+<CardGroup cols={2}>
+  <Card title="Geo-disaster recovery" icon="shield">
+    Back up JuiceFS data to a different region's object storage for disaster recovery:
+
+    ```bash
+    juicefs mount -d redis://10.10.0.8:6379/1 /mnt/jfs
+    juicefs sync /mnt/jfs/ s3://ABCDEFG:HIJKLMN@aaa.s3.us-west-1.amazonaws.com/
+    ```
+  </Card>
+  <Card title="Data copy / mirror" icon="copy">
+    Create a mirror of the underlying object storage to enable failover without metadata changes:
+
+    ```bash
+    juicefs sync \
+      cos://ABCDEFG:HIJKLMN@ccc-125000.cos.ap-beijing.myqcloud.com \
+      oss://ABCDEFG:HIJKLMN@bbb.oss-cn-hangzhou.aliyuncs.com
+    ```
+  </Card>
+  <Card title="Cross-region migration" icon="arrow-right-arrow-left">
+    When migrating small files across regions, deploy a JuiceFS S3 Gateway in the source region to minimize metadata latency over the public internet.
+  </Card>
+  <Card title="Storage migration" icon="database">
+    Move data from one storage backend to another by syncing via the `jfs://` protocol — no FUSE mount required, maximum performance.
+  </Card>
+</CardGroup>
+
+## Monitoring progress
+
+The `sync` progress bar updates only when a complete file has been transferred. For large files it may appear stuck. Use these methods to check actual progress:
+
+```bash
+# Add verbose output
+juicefs sync --verbose s3://src/ /mnt/jfs/
+
+# If either end is a JuiceFS mount point, check I/O stats
+juicefs stats /mnt/jfs
+
+# For object-to-object sync, check network I/O
+nethogs
+
+# Collect goroutine dump from a stuck sync process
+lsof -p <PID> | grep TCP | grep LISTEN
+curl -s localhost:6061/debug/pprof/goroutine?debug=1
+```

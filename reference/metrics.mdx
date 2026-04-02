@@ -1,0 +1,392 @@
+---
+title: "Prometheus metrics"
+description: "Complete reference for all JuiceFS Prometheus metrics, including how to enable the metrics endpoint, configure Prometheus scraping, and set up Grafana dashboards."
+keywords: ["prometheus", "metrics", "monitoring", "grafana", "juicefs metrics", "observability"]
+---
+
+JuiceFS exposes Prometheus-formatted metrics from every mount point, S3 gateway, and Hadoop SDK client. Use these metrics to monitor file system health, diagnose performance issues, and build alerting rules.
+
+<Columns cols={2}>
+  <Card title="Metadata metrics" icon="database">
+    Transaction latency and restart counts for the metadata engine.
+  </Card>
+  <Card title="Object storage metrics" icon="cloud">
+    Request latency, error counts, and data transfer sizes per HTTP method.
+  </Card>
+  <Card title="FUSE metrics" icon="folder-open">
+    Operation latency, read/write size distributions, and open file counts.
+  </Card>
+  <Card title="Cache metrics" icon="gauge">
+    Block cache hits, misses, evictions, and staging path statistics.
+  </Card>
+</Columns>
+
+## Enabling the metrics endpoint
+
+### FUSE mount
+
+After mounting a JuiceFS file system, the metrics endpoint is available at `http://localhost:9567/metrics` by default. Customize the address with `--metrics`:
+
+```shell
+juicefs mount --metrics localhost:9567 ...
+```
+
+Verify the endpoint is serving data:
+
+```shell
+curl http://localhost:9567/metrics
+```
+
+Each JuiceFS mount point also exposes a `.stats` hidden file in the root of the mount:
+
+```shell
+cat /mnt/jfs/.stats
+```
+
+For real-time metric inspection, use the `juicefs stats` command:
+
+```shell
+juicefs stats /mnt/jfs
+```
+
+### S3 gateway
+
+The JuiceFS S3 Gateway exposes metrics at `http://localhost:9567/metrics` by default. Customize with `--metrics`:
+
+```shell
+juicefs gateway --metrics localhost:9567 ...
+```
+
+### Consul service discovery
+
+When using Consul as a service registry, JuiceFS registers itself automatically and configures the metrics URL based on its network address. No `--metrics` flag is needed:
+
+```shell
+juicefs mount --consul 127.0.0.1:8500 ...
+```
+
+Each service is registered with:
+- **Service name:** `juicefs`
+- **Service ID format:** `<IP>:<mount-point>` (e.g. `127.0.0.1:/mnt/jfs`)
+- **Meta keys:** `hostname`, `mountpoint`
+
+---
+
+## Prometheus configuration
+
+### Static scrape config (FUSE mount)
+
+Add a scrape job to your `prometheus.yml`:
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "juicefs"
+    static_configs:
+      - targets: ["localhost:9567"]
+```
+
+Start Prometheus:
+
+```shell
+./prometheus --config.file=prometheus.yml
+```
+
+### Kubernetes (S3 Gateway)
+
+```yaml
+scrape_configs:
+  - job_name: 'juicefs-s3-gateway'
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        action: keep
+        regex: juicefs-s3-gateway
+      - source_labels: [__address__]
+        action: replace
+        regex: ([^:]+)(:\d+)?
+        replacement: $1:9567
+        target_label: __address__
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: node
+        action: replace
+```
+
+### Prometheus Operator (ServiceMonitor)
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: juicefs-s3-gateway
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: juicefs-s3-gateway
+  endpoints:
+    - port: metrics
+```
+
+### Consul service discovery
+
+```yaml
+scrape_configs:
+  - job_name: "juicefs"
+    consul_sd_configs:
+      - server: "localhost:8500"
+        services:
+          - juicefs
+```
+
+### Hadoop SDK
+
+The Hadoop Java SDK pushes metrics to Pushgateway, Graphite, or a Prometheus remote write endpoint — it does not expose a scrape endpoint.
+
+<Tabs>
+  <Tab title="Pushgateway">
+
+```xml
+<property>
+  <name>juicefs.push-gateway</name>
+  <value>host:9091</value>
+</property>
+<property>
+  <name>juicefs.push-interval</name>
+  <value>10</value>
+</property>
+```
+
+<Note>
+Set `honor_labels: true` in your Prometheus scrape config for Pushgateway. Metrics accumulate in Pushgateway memory; clean them periodically with:
+
+```bash
+curl -X PUT http://host:9091/api/v1/admin/wipe
+```
+
+The `--web.enable-admin-api` flag must be set when starting Pushgateway.
+</Note>
+
+  </Tab>
+  <Tab title="Graphite">
+
+```xml
+<property>
+  <name>juicefs.push-graphite</name>
+  <value>host:2003</value>
+</property>
+<property>
+  <name>juicefs.push-interval</name>
+  <value>10</value>
+</property>
+```
+
+  </Tab>
+  <Tab title="Remote write">
+
+```xml
+<property>
+  <name>juicefs.push-remote-write</name>
+  <value>http://host:port/api/v1/write</value>
+</property>
+<property>
+  <name>juicefs.push-interval</name>
+  <value>10</value>
+</property>
+```
+
+Compatible endpoints include Prometheus, VictoriaMetrics, Cortex, and Grafana Mimir.
+
+  </Tab>
+</Tabs>
+
+---
+
+## Grafana dashboard
+
+JuiceFS provides an official Grafana dashboard template.
+
+<Steps>
+  <Step title="Add Prometheus as a data source">
+    In Grafana, create a new data source of type **Prometheus**:
+    - **Name:** A descriptive name (e.g. the file system name)
+    - **URL:** `http://localhost:9090`
+  </Step>
+  <Step title="Import the JuiceFS dashboard">
+    Import the official dashboard using either method:
+    - **By URL:** `https://grafana.com/grafana/dashboards/20794/`
+    - **By ID:** `20794`
+  </Step>
+  <Step title="Select the data source">
+    When prompted during import, select the Prometheus data source you created in step 1.
+  </Step>
+</Steps>
+
+---
+
+## Global labels
+
+Every JuiceFS metric is tagged with the following labels:
+
+| Label | Description |
+|-------|-------------|
+| `vol_name` | Volume (file system) name |
+| `instance` | Client host name in format `<host>:<port>` |
+| `mp` | Mount point path. For Hadoop SDK metrics reported via Pushgateway, this is `sdk-<PID>` |
+
+---
+
+## Metrics reference
+
+### File system
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_used_space` | Total used space | bytes |
+| `juicefs_used_inodes` | Total number of inodes | — |
+
+### Operating system
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_uptime` | Total running time | seconds |
+| `juicefs_cpu_usage` | Accumulated CPU usage | seconds |
+| `juicefs_memory` | Used memory | bytes |
+
+### Metadata engine
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_transaction_durations_histogram_seconds` | Transaction latency distributions | seconds |
+| `juicefs_transaction_restart` | Number of times a transaction restarted | — |
+
+### FUSE
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_fuse_read_size_bytes` | Size distributions of read requests | bytes |
+| `juicefs_fuse_written_size_bytes` | Size distributions of write requests | bytes |
+| `juicefs_fuse_ops_durations_histogram_seconds` | Operation latency distributions | seconds |
+| `juicefs_fuse_open_handlers` | Number of open files and directories | — |
+
+### SDK
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_sdk_read_size_bytes` | Size distributions of read requests | bytes |
+| `juicefs_sdk_written_size_bytes` | Size distributions of write requests | bytes |
+| `juicefs_sdk_ops_durations_histogram_seconds` | Operation latency distributions | seconds |
+
+### Cache
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_blockcache_blocks` | Number of cached blocks | — |
+| `juicefs_blockcache_bytes` | Size of cached blocks | bytes |
+| `juicefs_blockcache_hits` | Count of cached block hits | — |
+| `juicefs_blockcache_miss` | Count of cached block misses | — |
+| `juicefs_blockcache_writes` | Count of cached block writes | — |
+| `juicefs_blockcache_drops` | Count of cached block drops | — |
+| `juicefs_blockcache_evicts` | Count of cached block evictions | — |
+| `juicefs_blockcache_hit_bytes` | Size of cached block hits | bytes |
+| `juicefs_blockcache_miss_bytes` | Size of cached block misses | bytes |
+| `juicefs_blockcache_write_bytes` | Size of cached block writes | bytes |
+| `juicefs_blockcache_read_hist_seconds` | Latency distributions of cached block reads | seconds |
+| `juicefs_blockcache_write_hist_seconds` | Latency distributions of cached block writes | seconds |
+| `juicefs_staging_blocks` | Number of blocks in the staging path | — |
+| `juicefs_staging_block_bytes` | Total bytes of blocks in the staging path | bytes |
+| `juicefs_staging_block_delay_seconds` | Total seconds of delay for staging blocks | seconds |
+
+### Object storage
+
+Object storage metrics include a `method` label indicating the HTTP method (GET, PUT, HEAD, DELETE).
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_object_request_durations_histogram_seconds` | Object storage request latency distributions | seconds |
+| `juicefs_object_request_errors` | Count of failed requests to object storage | — |
+| `juicefs_object_request_data_bytes` | Size of requests to object storage | bytes |
+
+### Internal
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_compact_size_histogram_bytes` | Size distributions of compacted data | bytes |
+| `juicefs_used_read_buffer_size_bytes` | Size of currently used read buffer | bytes |
+
+### Data synchronization
+
+These metrics are emitted by `juicefs sync` operations.
+
+| Metric | Description | Unit |
+|--------|-------------|------|
+| `juicefs_sync_scanned` | Number of objects scanned from the source | — |
+| `juicefs_sync_handled` | Number of objects from the source processed | — |
+| `juicefs_sync_pending` | Number of objects waiting to be synchronized | — |
+| `juicefs_sync_copied` | Number of objects synchronized | — |
+| `juicefs_sync_copied_bytes` | Total size of data synchronized | bytes |
+| `juicefs_sync_skipped` | Number of objects skipped during synchronization | — |
+| `juicefs_sync_failed` | Number of objects that failed during synchronization | — |
+| `juicefs_sync_deleted` | Number of objects deleted during synchronization | — |
+| `juicefs_sync_checked` | Number of objects verified by checksum | — |
+| `juicefs_sync_checked_bytes` | Total size of data verified by checksum | bytes |
+
+---
+
+## Example PromQL queries
+
+Use these queries as a starting point for dashboards and alerts.
+
+<AccordionGroup>
+  <Accordion title="Cache hit rate">
+
+```promql
+rate(juicefs_blockcache_hits[5m])
+/
+(rate(juicefs_blockcache_hits[5m]) + rate(juicefs_blockcache_miss[5m]))
+```
+
+  </Accordion>
+  <Accordion title="Object storage error rate">
+
+```promql
+rate(juicefs_object_request_errors[5m])
+```
+
+  </Accordion>
+  <Accordion title="95th percentile FUSE operation latency">
+
+```promql
+histogram_quantile(0.95,
+  sum(rate(juicefs_fuse_ops_durations_histogram_seconds_bucket[5m])) by (le, mp)
+)
+```
+
+  </Accordion>
+  <Accordion title="Metadata transaction p99 latency">
+
+```promql
+histogram_quantile(0.99,
+  sum(rate(juicefs_transaction_durations_histogram_seconds_bucket[5m])) by (le, vol_name)
+)
+```
+
+  </Accordion>
+  <Accordion title="Object storage throughput by method">
+
+```promql
+sum(rate(juicefs_object_request_data_bytes[5m])) by (method, vol_name)
+```
+
+  </Accordion>
+</AccordionGroup>

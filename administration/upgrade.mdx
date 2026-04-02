@@ -1,0 +1,144 @@
+---
+title: "Upgrading JuiceFS"
+description: "Upgrade the JuiceFS client binary, S3 Gateway, Hadoop Java SDK, and Kubernetes CSI Driver with minimal disruption."
+---
+
+The upgrade process differs depending on how JuiceFS is deployed. This page covers upgrade paths for FUSE mount points, the S3 Gateway, the Hadoop Java SDK, and the Kubernetes CSI Driver.
+
+## FUSE mount point
+
+### Normal upgrade
+
+The JuiceFS client is a single binary. Upgrading it means replacing the old binary with a new one.
+
+<Steps>
+  <Step title="Unmount the file system">
+    Before replacing the binary, unmount any file systems currently mounted with the old client:
+
+    ```bash
+    juicefs umount /mnt/jfs
+    ```
+
+    <Warning>
+      Make sure no application is accessing the mount point before unmounting. If processes are still using it, the unmount will fail. Do not force unmount — this may leave applications unable to access the file system as expected.
+    </Warning>
+  </Step>
+  <Step title="Replace the binary">
+    Download the new binary from the [JuiceFS releases page](https://github.com/juicedata/juicefs/releases) and replace the existing binary.
+
+    Alternatively, pull the latest source and recompile:
+
+    ```bash
+    git pull
+    make
+    ```
+  </Step>
+  <Step title="Re-mount with the new client">
+    ```bash
+    juicefs mount redis://127.0.0.1:6379/0 /mnt/jfs -d
+    ```
+  </Step>
+</Steps>
+
+### Smooth upgrade (v1.2+)
+
+Starting with v1.2, JuiceFS supports smooth upgrades. You can remount at the same mount point using a new binary without unmounting first. This enables zero-downtime client upgrades and live adjustment of mount parameters.
+
+<Note>Smooth upgrades require both the old and new JuiceFS client to be v1.2 or higher.</Note>
+
+**Upgrade the client binary without unmounting:**
+
+<Steps>
+  <Step title="Back up the current binary">
+    ```bash
+    cp juicefs juicefs.bak
+    ```
+  </Step>
+  <Step title="Download and install the new binary">
+    Replace the `juicefs` binary in place with the new version.
+  </Step>
+  <Step title="Run the mount command again">
+    ```bash
+    juicefs mount redis://127.0.0.1:6379/0 /mnt/jfs -d
+    ```
+
+    JuiceFS detects the existing mount and performs a smooth handover to the new client process.
+  </Step>
+</Steps>
+
+**Dynamically adjust mount parameters without unmounting:**
+
+```bash
+# Example: enable debug logging on a running mount
+juicefs mount redis://127.0.0.1:6379/0 /mnt/jfs --debug -d
+```
+
+**Smooth upgrade limitations:**
+
+- FUSE parameters in the new mount command must match the original. If they differ, the command overwrites (replaces) the current mount instead of upgrading it.
+- When `--enable-xattr` is set, smooth upgrade also overwrites the current mount.
+
+## Kubernetes CSI Driver
+
+Refer to the [official CSI Driver upgrade guide](https://juicefs.com/docs/csi/upgrade-csi-driver) for version-specific upgrade instructions.
+
+## S3 Gateway
+
+Upgrading the S3 Gateway follows the same approach as the FUSE mount: replace the old binary with the new one.
+
+For Kubernetes-hosted S3 Gateway deployments:
+
+### Upgrade via kubectl
+
+Update the image tag in the S3 Gateway deployment YAML to the target version, then apply:
+
+```bash
+kubectl apply -f ./juicefs-s3-gateway.yaml
+```
+
+### Upgrade via Helm
+
+```bash
+helm repo update
+helm upgrade juicefs-s3-gateway juicefs-s3-gateway/juicefs-s3-gateway \
+  -n kube-system \
+  -f ./values.yaml
+```
+
+## Hadoop Java SDK
+
+<Steps>
+  <Step title="Install the new SDK">
+    Download and install the new version of the Hadoop Java SDK following the [Hadoop Java SDK installation guide](https://juicefs.com/docs/community/hadoop_java_sdk#install-and-compile-the-client).
+  </Step>
+  <Step title="Deploy the client">
+    Follow the [client deployment steps](https://juicefs.com/docs/community/hadoop_java_sdk#deploy-the-client) to distribute the new JAR to all nodes.
+  </Step>
+  <Step title="Restart services">
+    Some Hadoop components (such as Spark executors or HDFS DataNodes) must be restarted to load the new SDK version. Refer to the [Restart Services section](https://juicefs.com/docs/community/hadoop_java_sdk#restart-services) for component-specific instructions.
+  </Step>
+</Steps>
+
+## Metadata engine compatibility
+
+JuiceFS is designed for forward compatibility. The client version embedded in the metadata (`MinClientVersion`) defines the minimum client version that can mount the file system after an upgrade.
+
+If you need to verify the current metadata format version, use:
+
+```bash
+juicefs status redis://127.0.0.1:6379/1
+```
+
+The `MetaVersion` field in the output indicates the current metadata schema version.
+
+## Multi-node rolling upgrades
+
+For multi-node setups (multiple clients mounting the same file system), you can upgrade nodes one at a time without taking the entire system offline:
+
+1. Upgrade one node at a time using the smooth upgrade path (v1.2+) if possible.
+2. If using the normal upgrade path, ensure that applications on the node have been quiesced before unmounting.
+3. After all nodes are upgraded, verify the file system is accessible with:
+
+```bash
+juicefs status redis://127.0.0.1:6379/1
+```
